@@ -1,0 +1,42 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-ink-950: #07080c;
+  --color-ink-900: #0c0e14;
+  --color-ink-850: #11141c;
+  --color-ink-800: #161a24;
+  --color-ink-700: #222838;
+  --color-ink-600: #2f364a;
+  --color-ink-400: #7d869c;
+  --color-ink-300: #a3abbf;
+  --color-ink-100: #e6e9f2;
+  --color-brand-300: #b9a8ff;
+  --color-brand-400: #9a84ff;
+  --color-brand-500: #7c5cff;
+  --color-brand-600: #6542f5;
+  --color-cyan-glow: #3ee0d0;
+}
+
+html, body, #root { height: 100%; }
+body { @apply bg-ink-950 text-ink-100 antialiased font-sans; }
+::selection { background: color-mix(in oklab, var(--color-brand-500) 45%, transparent); }
+* { scrollbar-width: thin; scrollbar-color: var(--color-ink-700) transparent; }
+
+.glass { background: color-mix(in oklab, var(--color-ink-850) 82%, transparent); backdrop-filter: blur(14px); border: 1px solid color-mix(in oklab, white 7%, transparent); }
+.grid-bg { background-image: linear-gradient(color-mix(in oklab, white 4%, transparent) 1px, transparent 1px), linear-gradient(90deg, color-mix(in oklab, white 4%, transparent) 1px, transparent 1px); background-size: 40px 40px; }
+.text-gradient { background: linear-gradient(100deg, #fff 10%, var(--color-brand-300) 45%, var(--color-cyan-glow) 90%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.focus-ring { @apply outline-none focus-visible:ring-2 focus-visible:ring-brand-400/70 focus-visible:ring-offset-0; }
+
+.react-flow { --xy-background-color: transparent; --xy-edge-stroke: #5b5f7a; --xy-edge-stroke-selected: var(--color-brand-400); --xy-minimap-background-color: var(--color-ink-900); --xy-controls-button-background-color: var(--color-ink-800); --xy-controls-button-color: #ccd; --xy-controls-button-border-color: var(--color-ink-700); --xy-controls-button-background-color-hover: var(--color-ink-700); }
+.react-flow__attribution { display: none; }
+
+.md h1 { @apply text-2xl font-semibold mt-2 mb-4; } .md h2 { @apply text-xl font-semibold mt-8 mb-3; } .md h3 { @apply text-base font-semibold mt-6 mb-2; }
+.md p { @apply text-ink-300 leading-7 my-3; } .md ul { @apply list-disc pl-6 my-3 space-y-1 text-ink-300; } .md ol { @apply list-decimal pl-6 my-3 space-y-1 text-ink-300; }
+.md pre { @apply bg-ink-900 border border-ink-700 rounded-xl p-4 overflow-x-auto text-[13px] my-4; } .md code { @apply font-mono text-[0.9em] text-brand-300; } .md pre code { @apply text-ink-100; }
+.md blockquote { @apply border-l-2 border-brand-500 pl-4 text-ink-300 italic my-4; } .md strong { @apply text-ink-100; }
+.md table { @apply w-full text-sm my-4 border-collapse; } .md th, .md td { @apply border border-ink-700 px-3 py-2 text-left; } .md th { @apply bg-ink-850; }
+
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }
