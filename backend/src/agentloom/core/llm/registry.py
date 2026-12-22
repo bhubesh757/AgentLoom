@@ -14,7 +14,9 @@ without failover, because another provider would not fix the request. Metrics
 from __future__ import annotations
 
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Any
 
 from agentloom.core.llm.base import (
     LLMConfigError,
@@ -26,6 +28,7 @@ from agentloom.core.llm.base import (
 )
 from agentloom.core.llm.http_providers import AnthropicProvider, OpenAICompatibleProvider, OpenAIProvider
 from agentloom.core.llm.mock import MockProvider
+from agentloom.core.llm.routing import ModelChoice, ModelRouter
 from agentloom.core.llm.tracing import LangfuseTracer
 from agentloom.core.settings import Settings
 from agentloom.core.telemetry import LLM_COST, LLM_ERRORS, LLM_REQUESTS, LLM_TOKENS
@@ -75,6 +78,7 @@ class LLMRegistry:
         breaker_reset_s: float = 30.0,
         default_models: dict[str, str] | None = None,
         tracer: LangfuseTracer | None = None,
+        router: ModelRouter | None = None,
     ) -> None:
         self.providers = providers
         self.default = default
@@ -82,6 +86,7 @@ class LLMRegistry:
         self.breakers = {n: CircuitBreaker(breaker_threshold, breaker_reset_s) for n in providers}
         self.default_models = {**DEFAULT_MODELS, **(default_models or {})}
         self.tracer = tracer or LangfuseTracer(None, None, None)
+        self.router = router or ModelRouter.from_config(default)
 
     @classmethod
     def from_settings(cls, settings: Settings) -> LLMRegistry:
@@ -107,12 +112,45 @@ class LLMRegistry:
             fallbacks=settings.llm_fallback_providers,
             default_models={"openai_compatible": settings.llm_model},
             tracer=LangfuseTracer.from_settings(settings),
+            router=ModelRouter.from_config(settings.llm_default_provider, settings.llm_routes, settings.llm_model),
         )
 
     def resolve(self, provider: str | None) -> str:
         """Map a front-end provider id to a registered provider (unknown -> the default)."""
         name = PROVIDER_ALIASES.get(provider or "", provider or "")
         return name if name in self.providers else self.default
+
+    def available(self, provider: str) -> bool:
+        return PROVIDER_ALIASES.get(provider, provider) in self.providers
+
+    def route(self, agent: Mapping[str, Any], task: str | None = None) -> tuple[ModelChoice, str, str]:
+        """Pick provider/model for one call of ``agent`` (see core/llm/routing.py).
+
+        A choice naming a provider this deployment has no key for falls back to the tenant table, then to
+        the default provider's model, so a cloud model name is never sent to a local gateway.
+        """
+        choice, task, source = self.router.pick(agent, task)
+        if self.available(choice.provider):
+            return choice, task, source
+        table = self.router.table[task]
+        if self.available(table.provider):
+            return table, task, "fallback"
+        last = ModelChoice(provider=self.default, model=self.default_models.get(self.default, "mock-1"))
+        return last, task, "fallback"
+
+    def health(self) -> list[dict[str, object]]:
+        """Provider list with breaker state, for the models API and the ops page."""
+        return [
+            {
+                "provider": n,
+                "defaultModel": self.default_models.get(n, ""),
+                "breaker": self.breakers[n].state,
+                "failures": self.breakers[n].failures,
+                "isDefault": n == self.default,
+                "isFallback": n in self.fallbacks,
+            }
+            for n in self.providers
+        ]
 
     def chain(self, requested: str | None) -> list[str]:
         order = [requested or self.default, *self.fallbacks]

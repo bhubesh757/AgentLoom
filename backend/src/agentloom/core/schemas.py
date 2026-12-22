@@ -42,6 +42,7 @@ RunStatus = Literal[
     "budget_exceeded",
 ]
 ApprovalStatus = Literal["pending", "approved", "rejected", "expired"]
+TaskKind = Literal["chat", "plan", "code", "summarize", "extract", "classify", "route"]  # core/llm/routing.py
 
 
 class APIModel(BaseModel):
@@ -109,6 +110,11 @@ class AgentContext(APIModel):
     knowledge: list[str] = Field(default_factory=list, max_length=100)
 
 
+class ModelRoute(APIModel):
+    provider: str = Field(min_length=1, max_length=40)
+    model: str = Field(min_length=1, max_length=120)
+
+
 class _AgentFields(APIModel):
     name: str = Field(min_length=1, max_length=200)
     role: AgentRole = "solo"
@@ -124,6 +130,9 @@ class _AgentFields(APIModel):
     context: AgentContext = Field(default_factory=AgentContext)
     output_schema: dict[str, Any] | None = None
     tags: list[str] = Field(default_factory=list, max_length=50)
+    # Model routing: provider/model "auto" picks per task; model_routes overrides single tasks.
+    task_kind: TaskKind | None = None
+    model_routes: dict[TaskKind, ModelRoute] = Field(default_factory=dict)
 
 
 class AgentIn(_AgentFields):
@@ -145,6 +154,8 @@ class AgentPatch(APIModel):
     context: AgentContext | None = None
     output_schema: dict[str, Any] | None = None
     tags: list[str] | None = Field(default=None, max_length=50)
+    task_kind: TaskKind | None = None
+    model_routes: dict[TaskKind, ModelRoute] | None = None
 
 
 class AgentOut(_AgentFields):
@@ -317,3 +328,99 @@ class ToolOut(OutModel):
     risk: str
     mode: str
     input_schema: dict[str, Any]
+
+
+# ---------------------------------------------------------------- models (routing)
+class ProviderHealthOut(OutModel):
+    provider: str
+    default_model: str
+    breaker: str
+    failures: int
+    is_default: bool
+    is_fallback: bool
+
+
+class RouteOut(OutModel):
+    task: str
+    provider: str
+    model: str
+    help: str
+
+
+class ModelsOut(OutModel):
+    providers: list[ProviderHealthOut]
+    routes: list[RouteOut]
+
+
+class RoutePreviewIn(APIModel):
+    agent_id: uuid.UUID | None = None
+    provider: str | None = Field(default=None, max_length=40)
+    model: str | None = Field(default=None, max_length=120)
+    task_kind: TaskKind | None = None
+    name: str = Field(default="", max_length=200)
+    description: str = Field(default="", max_length=4000)
+    tags: list[str] = Field(default_factory=list, max_length=50)
+    task: TaskKind | None = None
+
+
+class RoutePreviewOut(OutModel):
+    task: str
+    provider: str
+    model: str
+    source: str
+
+
+# ---------------------------------------------------------------- MCP servers
+McpTransport = Literal["streamable_http", "sse"]
+AUTH_ENV_RE = r"^AL_MCP_TOKEN_[A-Z0-9_]{1,80}$"  # same rule as engine/mcp_client.py
+
+
+class McpServerIn(APIModel):
+    name: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9][a-z0-9_-]*$")
+    url: str = Field(min_length=8, max_length=500, pattern=r"^https?://")
+    transport: McpTransport = "streamable_http"
+    connector: str | None = Field(default=None, max_length=40)
+    auth_env: str | None = Field(default=None, pattern=AUTH_ENV_RE)
+    enabled: bool = True
+    tool_allowlist: list[str] = Field(default_factory=list, max_length=200)
+
+
+class McpServerPatch(APIModel):
+    url: str | None = Field(default=None, min_length=8, max_length=500, pattern=r"^https?://")
+    transport: McpTransport | None = None
+    connector: str | None = Field(default=None, max_length=40)
+    auth_env: str | None = Field(default=None, pattern=AUTH_ENV_RE)
+    enabled: bool | None = None
+    tool_allowlist: list[str] | None = Field(default=None, max_length=200)
+
+
+class McpServerOut(OutModel):
+    id: uuid.UUID
+    name: str
+    url: str
+    transport: str
+    connector: str | None
+    auth_env: str | None
+    enabled: bool
+    tool_allowlist: list[str]
+    tools: list[dict[str, Any]]
+    status: str
+    last_error: str | None
+    last_checked_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+# ---------------------------------------------------------------- operations log
+EventLevel = Literal["debug", "info", "warn", "error"]
+
+
+class RunEventOut(OutModel):
+    id: int
+    run_id: uuid.UUID | None
+    at: datetime
+    level: str
+    kind: str
+    source: str
+    message: str
+    data: dict[str, Any]

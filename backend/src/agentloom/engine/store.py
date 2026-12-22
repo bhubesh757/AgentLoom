@@ -16,7 +16,7 @@ from typing import Any
 from sqlalchemy import delete, func, or_, select, update
 
 from agentloom.core.db import tenant_session
-from agentloom.core.models import RUN_TERMINAL, Agent, Approval, Flow, Run, RunStep, ToolCall
+from agentloom.core.models import RUN_TERMINAL, Agent, Approval, Flow, McpServer, Run, RunEvent, RunStep, ToolCall
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,7 +188,52 @@ async def transition(
             r.provider_attempts = (r.provider_attempts or 0) + 1
         if reset_provider_attempts:
             r.provider_attempts = 0
+        db.add(
+            RunEvent(
+                tenant_id=tenant_id,
+                run_id=run_id,
+                level=STATUS_LEVEL.get(status, "info"),
+                kind="run.status",
+                source="engine",
+                message=f"{prev} -> {status}" + (f": {error[:300]}" if error else ""),
+                data={"from": prev, "to": status},
+            )
+        )
         return True, prev, started_before
+
+
+STATUS_LEVEL = {
+    "failed": "error",
+    "timed_out": "error",
+    "blocked": "warn",
+    "budget_exceeded": "warn",
+    "cancelled": "warn",
+}
+
+
+async def add_event(
+    tenant_id: uuid.UUID,
+    run_id: uuid.UUID | None,
+    kind: str,
+    *,
+    level: str = "info",
+    source: str = "",
+    message: str = "",
+    data: dict[str, Any] | None = None,
+) -> None:
+    """Append one row to the operations log (``run_events``). Callers treat failures as non-fatal."""
+    async with tenant_session(tenant_id) as db:
+        db.add(
+            RunEvent(
+                tenant_id=tenant_id,
+                run_id=run_id,
+                level=level,
+                kind=kind[:40],
+                source=source[:200],
+                message=message[:2000],
+                data=data or {},
+            )
+        )
 
 
 async def charge(tenant_id: uuid.UUID, run_id: uuid.UUID, tokens_in: int, tokens_out: int, cost: float) -> None:
@@ -241,10 +286,32 @@ async def get_agents(tenant_id: uuid.UUID) -> dict[str, dict[str, Any]]:
                 "sub_agents": [str(x) for x in (a.sub_agents or [])],
                 "guardrails": list(a.guardrails or []),
                 "output_schema": a.output_schema,
+                "tags": list(a.tags or []),
+                "task_kind": a.task_kind,
+                "model_routes": dict(a.model_routes or {}),
             }
             out[str(a.id)] = spec
             out.setdefault(_slug(a.name), spec)
         return out
+
+
+@dataclass(frozen=True, slots=True)
+class McpServerRow:
+    name: str
+    url: str
+    auth_env: str | None
+    tool_allowlist: list[str]
+
+
+async def get_mcp_server(tenant_id: uuid.UUID, name: str) -> McpServerRow | None:
+    """An enabled MCP server the tenant registered, by name."""
+    async with tenant_session(tenant_id) as db:
+        row = (
+            await db.execute(select(McpServer).where(McpServer.name == name, McpServer.enabled.is_(True)))
+        ).scalar_one_or_none()
+        if row is None:
+            return None
+        return McpServerRow(row.name, row.url, row.auth_env, [str(t) for t in row.tool_allowlist or []])
 
 
 # ------------------------------------------------------------------ steps

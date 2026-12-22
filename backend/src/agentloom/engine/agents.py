@@ -116,14 +116,15 @@ async def run_agent(
     calls = await _auto_tools(ctx, node_key, agent, body, tools, max_tool_calls)
     context = f"Context gathered:\n{text({'tools': calls})[:4000]}" if calls else None
     extra_text = "\n\n".join(x for x in (extra, context) if x) or None
+    choice, task, how = ctx.route(agent)
     req = LLMRequest(
-        provider=agent.get("provider") or "mock",
-        model=agent.get("model") or "mock-1",
+        provider=choice.provider,
+        model=choice.model,
         messages=agent_messages(agent, body, await _tool_lines(ctx, tools), extra_text),
         temperature=float(agent.get("temperature") or 0.2),
         json=bool(agent.get("output_schema")),
     )
-    resp = await ctx.complete(req, name=f"agent:{agent.get('name', '?')}")
+    resp = await ctx.complete(req, name=f"agent:{agent.get('name', '?')}", task=task, route=how)
     reply = resp.text
     out_kinds = policy_kinds(agent.get("guardrails") or [], "output")
     if out_kinds:
@@ -242,9 +243,10 @@ async def run_supervisor(ctx: RunContext, node_id: str, sup: dict[str, Any], goa
     turns = 0
     while names:
         ctx.governor.check()
+        choice, task, how = ctx.route(sup, "route")
         req = LLMRequest(
-            provider=sup.get("provider") or "mock",
-            model=sup.get("model") or "mock-1",
+            provider=choice.provider,
+            model=choice.model,
             messages=[
                 ChatMessage(role="system", content=_route_prompt(sup, goal, names, asked, envelopes)),
                 ChatMessage(role="user", content=goal[:4000]),
@@ -252,7 +254,9 @@ async def run_supervisor(ctx: RunContext, node_id: str, sup: dict[str, Any], goa
             temperature=0.0,
             json=True,
         )
-        decision = _parse_json((await ctx.complete(req, name=f"supervisor:{sup.get('name')}")).text)
+        decision = _parse_json(
+            (await ctx.complete(req, name=f"supervisor:{sup.get('name')}", task=task, route=how)).text
+        )
         nxt = decision.get("next") if isinstance(decision, dict) else None
         if nxt == "FINISH" and asked:
             break
@@ -294,9 +298,10 @@ async def run_supervisor(ctx: RunContext, node_id: str, sup: dict[str, Any], goa
             )
         envelopes.append(env)
         asked.append(sub["name"])
+    choice, task, how = ctx.route(sup)
     final = LLMRequest(
-        provider=sup.get("provider") or "mock",
-        model=sup.get("model") or "mock-1",
+        provider=choice.provider,
+        model=choice.model,
         messages=[
             ChatMessage(
                 role="system",
@@ -308,7 +313,7 @@ async def run_supervisor(ctx: RunContext, node_id: str, sup: dict[str, Any], goa
         ],
         temperature=float(sup.get("temperature") or 0.2),
     )
-    resp = await ctx.complete(final, name=f"supervisor:{sup.get('name')}")
+    resp = await ctx.complete(final, name=f"supervisor:{sup.get('name')}", task=task, route=how)
     reply = resp.text
     out_kinds = policy_kinds(sup.get("guardrails") or [], "output")
     if out_kinds:

@@ -82,7 +82,13 @@ TENANT_TABLES = (
     "knowledge_chunks",
     "webhook_triggers",
     "tool_calls",
+    "mcp_servers",
+    "run_events",
 )
+TASK_KINDS = ("chat", "plan", "code", "summarize", "extract", "classify", "route")
+MCP_TRANSPORTS = ("streamable_http", "sse")
+MCP_STATUSES = ("unknown", "ok", "error")
+EVENT_LEVELS = ("debug", "info", "warn", "error")
 
 
 def _in(col: str, values: tuple[str, ...]) -> str:
@@ -146,6 +152,7 @@ class Agent(Base):
     __table_args__ = (
         CheckConstraint(_in("role", AGENT_ROLES), name="role"),
         CheckConstraint("temperature >= 0 AND temperature <= 2", name="temperature"),
+        CheckConstraint("task_kind IS NULL OR " + _in("task_kind", TASK_KINDS), name="task_kind"),
         Index(
             "ix_agents_tenant_created",
             "tenant_id",
@@ -170,6 +177,9 @@ class Agent(Base):
     context: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     output_schema: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     tags: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    # Model routing (migration 0003): what this agent does, and per-task model overrides.
+    task_kind: Mapped[str | None] = mapped_column(String(20))
+    model_routes: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = _created()
@@ -389,6 +399,59 @@ class ToolCall(Base):
     approval_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     created_at: Mapped[datetime] = _created()
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class McpServer(Base):
+    """An external MCP server a tenant connected (directly or through a connector preset).
+
+    Secrets are never stored: ``auth_env`` names an environment variable / mounted secret on the
+    worker that holds the bearer token. ``tools`` caches the last ``tools/list`` answer.
+    """
+
+    __tablename__ = "mcp_servers"
+    __table_args__ = (
+        CheckConstraint(_in("transport", MCP_TRANSPORTS), name="transport"),
+        CheckConstraint(_in("status", MCP_STATUSES), name="status"),
+        UniqueConstraint("tenant_id", "name", name="uq_mcp_servers_tenant_name"),
+    )
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    url: Mapped[str] = mapped_column(String(500), nullable=False)
+    transport: Mapped[str] = mapped_column(String(20), nullable=False, server_default="streamable_http")
+    connector: Mapped[str | None] = mapped_column(String(40))
+    auth_env: Mapped[str | None] = mapped_column(String(100))
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    tool_allowlist: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    tools: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    status: Mapped[str] = mapped_column(String(10), nullable=False, server_default="unknown")
+    last_error: Mapped[str | None] = mapped_column(Text)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = _created()
+
+
+class RunEvent(Base):
+    """Persistent operations log (EventOps): LLM calls, tool and MCP calls, run status, guardrails.
+
+    Redis streams carry the live view of one run; this table is the searchable history across runs.
+    """
+
+    __tablename__ = "run_events"
+    __table_args__ = (
+        CheckConstraint(_in("level", EVENT_LEVELS), name="level"),
+        Index("ix_run_events_tenant_at", "tenant_id", text("at DESC")),
+        Index("ix_run_events_run", "run_id"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("runs.id", ondelete="CASCADE"))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    level: Mapped[str] = mapped_column(String(8), nullable=False, server_default="info")
+    kind: Mapped[str] = mapped_column(String(40), nullable=False)
+    source: Mapped[str] = mapped_column(String(200), nullable=False, server_default="")
+    message: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    data: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
 
 
 # --- LangGraph checkpointer tables (langgraph-checkpoint-postgres AsyncPostgresSaver, schema v9).

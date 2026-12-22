@@ -59,6 +59,8 @@ async def _check_sub_agents(
 
 
 def _columns(data: dict[str, Any]) -> dict[str, Any]:
+    if "model_routes" in data and data["model_routes"] is None:
+        data["model_routes"] = {}
     if "sub_agents" in data:
         data["sub_agents"] = [str(s) for s in data["sub_agents"]]
     if "context" in data and data["context"] is not None:

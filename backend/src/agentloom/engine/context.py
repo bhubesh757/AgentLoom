@@ -17,6 +17,7 @@ from redis.asyncio import Redis
 
 from agentloom.core.events import publish_event
 from agentloom.core.llm import LLMRegistry, LLMRequest, LLMResponse
+from agentloom.core.llm.routing import ModelChoice
 from agentloom.core.settings import Settings
 from agentloom.core.telemetry import RUN_STEPS
 from agentloom.core.toolgate_client import ExecuteResult, GuardrailCheck, ToolgateClient, ToolgateUnavailable, ToolInfo
@@ -26,7 +27,8 @@ from agentloom.engine.governor import Governor, call_signature
 
 log = logging.getLogger("agentloom.engine")
 
-McpCaller = Callable[[str, str, dict[str, Any], float], Awaitable[Any]]
+# (server_url, tool, args, timeout_s) -> result; a ``token=`` keyword is passed only for servers with auth.
+McpCaller = Callable[..., Awaitable[Any]]
 
 _CATALOG: dict[str, tuple[float, dict[str, ToolInfo]]] = {}
 CATALOG_TTL_S = 60.0
@@ -79,6 +81,23 @@ class RunContext:
         except Exception:
             log.warning("could not publish run event", exc_info=True)
 
+    async def log_event(
+        self, kind: str, *, level: str = "info", source: str = "", message: str = "", data: dict[str, Any] | None = None
+    ) -> None:
+        """Operations log (``run_events``). Never fails the run: a lost log row is only logged."""
+        try:
+            await store.add_event(
+                self.tenant_id,
+                self.run_id,
+                kind,
+                level=level,
+                source=source,
+                message=message,
+                data=_jsonable(data or {}),
+            )
+        except Exception:
+            log.warning("could not write run event %s", kind, exc_info=True)
+
     def recorded(self, node_id: str) -> store.StepRow | None:
         """A finished step recorded before a crash/redelivery (not ``waiting``)."""
         s = self.steps.get(node_id)
@@ -111,6 +130,14 @@ class RunContext:
         )
         self.steps[node_id] = store.StepRow(seq, node_id, status, out, note)
         RUN_STEPS.labels(node_type, status).inc()
+        if status in ("error", "blocked"):
+            await self.log_event(
+                f"step.{status}",
+                level="error" if status == "error" else "warn",
+                source=f"{node_type}:{label}"[:200],
+                message=note or "",
+                data={"seq": seq, "nodeId": node_id},
+            )
         await self.emit(
             {
                 "type": "step",
@@ -145,11 +172,44 @@ class RunContext:
         self.governor.check()
 
     # ---------------------------------------------------------------- LLM
-    async def complete(self, req: LLMRequest, *, name: str) -> LLMResponse:
+    def route(self, agent: dict[str, Any], task: str | None = None) -> tuple[ModelChoice, str, str]:
+        """Provider/model for one LLM call of ``agent`` doing ``task`` (inferred when ``None``)."""
+        return self.llm.route(agent, task)
+
+    async def complete(
+        self, req: LLMRequest, *, name: str, task: str | None = None, route: str | None = None
+    ) -> LLMResponse:
         self.governor.check()
-        resp = await self.llm.complete(req, trace_id=str(self.run_id), name=name, metadata={"run_id": str(self.run_id)})
+        meta = {"run_id": str(self.run_id), **({"task": task} if task else {}), **({"route": route} if route else {})}
+        try:
+            resp = await self.llm.complete(req, trace_id=str(self.run_id), name=name, metadata=meta)
+        except Exception as exc:
+            await self.log_event(
+                "llm.error",
+                level="error",
+                source=name,
+                message=f"{type(exc).__name__}: {exc}"[:500],
+                data={"provider": req.provider, "model": req.model, "task": task},
+            )
+            raise
         await store.charge(self.tenant_id, self.run_id, resp.usage.input, resp.usage.output, resp.cost_usd)
         self.governor.charge(resp.usage.input + resp.usage.output, resp.cost_usd)
+        await self.log_event(
+            "llm.call",
+            source=name,
+            message=f"{resp.provider}:{resp.model}",
+            data={
+                "provider": resp.provider,
+                "model": resp.model,
+                "requested": f"{req.provider}:{req.model}",
+                "task": task,
+                "route": route,
+                "tokensIn": resp.usage.input,
+                "tokensOut": resp.usage.output,
+                "costUsd": resp.cost_usd,
+                "latencyMs": resp.latency_ms,
+            },
+        )
         return resp
 
     # ---------------------------------------------------------------- toolgate
@@ -217,6 +277,13 @@ class RunContext:
             key,
             "ok" if outcome.status == "ok" else "error",
             _jsonable({"status": outcome.status, "output": cap_result(outcome.output), "reason": outcome.reason}),
+        )
+        await self.log_event(
+            "tool.call",
+            level="info" if outcome.status == "ok" else "warn",
+            source=tool_id,
+            message=outcome.status if outcome.reason is None else f"{outcome.status}: {outcome.reason}"[:500],
+            data={"nodeKey": node_key, "toolId": tool_id, "status": outcome.status, "risk": risk},
         )
         return outcome
 

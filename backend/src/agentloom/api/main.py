@@ -12,7 +12,21 @@ from redis.asyncio import Redis
 
 from agentloom import __version__
 from agentloom.api.middleware import RequestContextMiddleware, RouteTemplates
-from agentloom.api.routers import agents, api_keys, approvals, auth, flows, health, internal, runs, tools, triggers
+from agentloom.api.routers import (
+    agents,
+    api_keys,
+    approvals,
+    auth,
+    events,
+    flows,
+    health,
+    internal,
+    mcp_servers,
+    models,
+    runs,
+    tools,
+    triggers,
+)
 from agentloom.api.routers.tools import ToolCatalogCache
 from agentloom.core import db
 from agentloom.core.errors import install_error_handlers
@@ -23,6 +37,7 @@ from agentloom.core.security import Authenticator
 from agentloom.core.settings import Settings, get_settings
 from agentloom.core.telemetry import setup_sentry, setup_tracing
 from agentloom.core.toolgate_client import ToolgateClient
+from agentloom.engine.mcp_client import list_mcp_tools
 
 
 def create_app(
@@ -66,6 +81,7 @@ def create_app(
     app.state.settings = settings
     app.state.authenticator = Authenticator(settings)
     app.state.tool_cache = ToolCatalogCache(settings.tools_cache_ttl_s)
+    app.state.mcp_list = list_mcp_tools  # tests swap in a fake
 
     install_error_handlers(app)
     app.add_middleware(
@@ -87,6 +103,9 @@ def create_app(
         tools.router,
         api_keys.router,
         triggers.router,
+        models.router,
+        mcp_servers.router,
+        events.router,
         internal.router,
     ]
     # outermost: sees every request, even CORS rejections

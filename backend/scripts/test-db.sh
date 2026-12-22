@@ -23,10 +23,10 @@ start() {
   mkdir -p "$DIR" "$SOCK"
   if [ "${#AS[@]}" -gt 0 ]; then chown -R "${PG_OS_USER:-postgres}" "$DIR"; fi
   if [ ! -f "$DATA/PG_VERSION" ]; then
-    "${AS[@]}" "$PG_BIN/initdb" -D "$DATA" -U postgres --auth-local=trust --auth-host=scram-sha-256 -E UTF8 --no-locale >/dev/null
+    ${AS[@]+"${AS[@]}"} "$PG_BIN/initdb" -D "$DATA" -U postgres --auth-local=trust --auth-host=scram-sha-256 -E UTF8 --no-locale >/dev/null
   fi
-  if ! "${AS[@]}" "$PG_BIN/pg_ctl" -D "$DATA" status >/dev/null 2>&1; then
-    "${AS[@]}" "$PG_BIN/pg_ctl" -D "$DATA" -l "$DIR/postgres.log" -w -t 30 \
+  if ! ${AS[@]+"${AS[@]}"} "$PG_BIN/pg_ctl" -D "$DATA" status >/dev/null 2>&1; then
+    ${AS[@]+"${AS[@]}"} "$PG_BIN/pg_ctl" -D "$DATA" -l "$DIR/postgres.log" -w -t 30 \
       -o "-p $PORT -k $SOCK -c listen_addresses=127.0.0.1 -c fsync=off -c synchronous_commit=off -c full_page_writes=off" start >/dev/null
   fi
   psql_su -d postgres <<SQL
@@ -53,8 +53,8 @@ url() {
   echo "AL_DATABASE_URL=postgresql+asyncpg://agentloom_app:$APP_PW@127.0.0.1:$PORT/$DB"
 }
 
-stop() { "${AS[@]}" "$PG_BIN/pg_ctl" -D "$DATA" -m fast stop >/dev/null 2>&1 || true; }
-status() { "${AS[@]}" "$PG_BIN/pg_ctl" -D "$DATA" status; }
+stop() { ${AS[@]+"${AS[@]}"} "$PG_BIN/pg_ctl" -D "$DATA" -m fast stop >/dev/null 2>&1 || true; }
+status() { ${AS[@]+"${AS[@]}"} "$PG_BIN/pg_ctl" -D "$DATA" status; }
 
 case "${1:-}" in
   start) start ;;

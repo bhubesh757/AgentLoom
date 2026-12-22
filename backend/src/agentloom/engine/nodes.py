@@ -25,6 +25,7 @@ from agentloom.engine.conditions import eval_condition, render_template, text
 from agentloom.engine.context import RunContext
 from agentloom.engine.errors import StepFailed
 from agentloom.engine.fill import fill_tool_input
+from agentloom.engine.mcp_client import token_from_env
 
 
 @dataclass
@@ -146,15 +147,18 @@ async def handle(ctx: RunContext, node: dict[str, Any], value: Any, variables: d
                 return NodeResult("blocked", None, str(r["blocked"]))
             return NodeResult(output=r["output"])
         case "llm":
+            choice, task, how = ctx.route(
+                {"provider": cfg.get("provider"), "model": cfg.get("model"), "task_kind": cfg.get("task") or "chat"}
+            )
             req = LLMRequest(
-                provider=str(cfg.get("provider") or "mock"),
-                model=str(cfg.get("model") or "mock-1"),
+                provider=choice.provider,
+                model=choice.model,
                 messages=[
                     ChatMessage(role="system", content=str(cfg.get("prompt") or "You are a helpful assistant.")),
                     ChatMessage(role="user", content=text(value)),
                 ],
             )
-            resp = await ctx.complete(req, name=f"llm:{label_of(node)}")
+            resp = await ctx.complete(req, name=f"llm:{label_of(node)}", task=task, route=how)
             return NodeResult(output=resp.text)
         case "guardrail":
             return await _guardrail(ctx, data, cfg, value)
@@ -238,11 +242,28 @@ def _tool_result(status: str, output: Any, reason: str | None, note: str | None 
 
 
 async def _mcp(ctx: RunContext, cfg: dict[str, Any], value: Any) -> NodeResult:
-    url = str(cfg.get("server_url") or cfg.get("serverUrl") or cfg.get("server") or "")
+    """Call one MCP tool. ``config.server`` is either a URL or the name of a server the tenant registered
+    (``/v1/mcp-servers``), which adds its bearer token and its tool allowlist."""
+    ref = str(cfg.get("server_url") or cfg.get("serverUrl") or cfg.get("server") or "")
     tool = str(cfg.get("tool") or "")
+    if not tool or not ref:
+        raise StepFailed("MCP node needs config.server (URL or registered server name) and config.tool")
+    token: str | None = None
+    source = ref
+    if ref.startswith(("http://", "https://")):
+        url = ref
+    else:
+        server = await store.get_mcp_server(ctx.tenant_id, ref)
+        if server is None:
+            raise StepFailed(f"MCP server '{ref}' is not registered or is disabled")
+        if server.tool_allowlist and tool not in server.tool_allowlist:
+            return NodeResult("blocked", None, f"Tool '{tool}' is not allowed on MCP server '{ref}'")
+        url = server.url
+        try:
+            token = token_from_env(server.auth_env)
+        except ValueError as exc:
+            raise StepFailed(f"MCP server '{ref}': {exc}") from exc
     host = (urlparse(url).hostname or "").lower()
-    if not url.startswith(("http://", "https://")) or not tool:
-        raise StepFailed("MCP node needs config.server_url (http/https) and config.tool")
     if host not in {h.lower() for h in ctx.settings.mcp_allowlist}:
         return NodeResult("blocked", None, f"MCP server '{host}' is not on the allowlist (AL_MCP_ALLOWLIST)")
     if ctx.mcp_call is None:
@@ -251,14 +272,20 @@ async def _mcp(ctx: RunContext, cfg: dict[str, Any], value: Any) -> NodeResult:
     args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {"input": text(value)}
     t0 = time.perf_counter()
     try:
-        result = await ctx.mcp_call(url, tool, dict(args), ctx.settings.mcp_timeout_s)
-    except StepFailed:
-        raise
+        if token:
+            result = await ctx.mcp_call(url, tool, dict(args), ctx.settings.mcp_timeout_s, token=token)
+        else:
+            result = await ctx.mcp_call(url, tool, dict(args), ctx.settings.mcp_timeout_s)
     except Exception as exc:
+        await ctx.log_event(
+            "mcp.call", level="error", source=f"{source}/{tool}"[:200], message=f"{type(exc).__name__}: {exc}"[:500]
+        )
+        if isinstance(exc, StepFailed):
+            raise
         raise StepFailed(f"MCP call failed: {type(exc).__name__}: {exc}") from exc
-    return NodeResult(
-        output={"server": host, "tool": tool, "result": result, "latencyMs": int((time.perf_counter() - t0) * 1000)}
-    )
+    ms = int((time.perf_counter() - t0) * 1000)
+    await ctx.log_event("mcp.call", source=f"{source}/{tool}"[:200], message="ok", data={"host": host, "latencyMs": ms})
+    return NodeResult(output={"server": host, "tool": tool, "result": result, "latencyMs": ms})
 
 
 def new_id() -> str:

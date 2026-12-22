@@ -36,6 +36,8 @@ Legend: `[x]` done, `[~]` in progress / partly done, `[ ]` not started.
 - [~] AgentLoom MCP server (`src/agentloom/mcp_server`, integration tests written)
 - [~] Rust `ingress` service: webhooks + live run updates over SSE (mid-stream join test just added)
 - [~] Connect front end to backend: API client, Keycloak login, live runs, offline demo fallback, Docker/nginx image, Playwright tests against the backend
+- [x] Migration 0003: per-task model routing (`/v1/models`), tenant MCP servers (`/v1/mcp-servers`), operations log (`/v1/events`); 221 Python tests pass (2026-12-22)
+- [ ] Front end for 0003: routing table + per-agent overrides, MCP servers page, events (EventOps) page
 
 ### Left
 - [ ] Run the full test suite and record final counts

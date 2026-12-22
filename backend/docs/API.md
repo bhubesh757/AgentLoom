@@ -36,6 +36,29 @@ FastAPI app `agentloom.api.main:app`. OpenAPI at `/openapi.json` (Swagger UI at 
 | GET | `/v1/tools` | read | toolgate catalog, cached 60 s; 503 if toolgate is down and nothing is cached |
 | GET/POST | `/v1/api-keys` | read / write | the plaintext key is returned once |
 | DELETE | `/v1/api-keys/{id}` | write | creator or admin; revokes |
+| GET | `/v1/models` | read | providers with circuit-breaker state, and the per-task routing table |
+| POST | `/v1/models/route` | read | `{agentId}` or an inline agent (`provider, model, taskKind, name, description, tags`) plus optional `task` -> `{task, provider, model, source}` |
+| GET/POST | `/v1/mcp-servers` | read / admin | `{name, url, transport?, connector?, authEnv?, enabled?, toolAllowlist?}`; host must be on `AL_MCP_ALLOWLIST` (422); duplicate name 409 |
+| GET/PATCH/DELETE | `/v1/mcp-servers/{id}` | read / admin | changing `url` or `authEnv` resets `status` and cached `tools` |
+| POST | `/v1/mcp-servers/{id}/check` | write | runs `tools/list` from the API pod; stores `status: ok or error`, `tools`, `lastError` |
+| GET | `/v1/events` | read | operations log, newest first: `runId`, `level` (minimum), `kind` (exact, or prefix ending in `.`), `since`, `q`, `cursor`, `limit` |
+
+### Model routing (migration 0003)
+Agents carry `taskKind` (`chat, plan, code, summarize, extract, classify, route`) and `modelRoutes` (`{task: {provider, model}}`).
+For each LLM call the engine uses, in order: the agent's `modelRoutes[task]`; the agent's own `provider`/`model` unless either is `auto`;
+the tenant table from `AL_LLM_ROUTES` (`plan=anthropic:claude-opus-5-6,route=openai:gpt-4.1-mini`) over built-in tiers for
+`AL_LLM_DEFAULT_PROVIDER`. A supervisor routes with task `route` and writes its answer with its own task. A choice whose provider
+has no key in this deployment falls back to the table, then to the default provider (source `fallback`).
+Without `taskKind`, the task is guessed from the agent's name, tags and description (super agents: `plan`).
+
+### MCP servers and secrets
+Tokens are never stored. `authEnv` must match `AL_MCP_TOKEN_[A-Z0-9_]+` and names a secret mounted on the worker (and the API,
+for `/check`). An `mcp` flow node's `config.server` is a URL or a registered server's name; by name it adds the bearer token
+and enforces `toolAllowlist` (a tool outside it blocks the step).
+
+### Operations log
+`run_events` is append-only for the app role. Kinds: `llm.call`, `llm.error`, `tool.call`, `mcp.call`, `step.error`,
+`step.blocked`, `run.status`. Writing a log row never fails a run.
 
 ## Example (dev mode)
 ```bash
@@ -58,6 +81,7 @@ curl -N localhost:8080/v1/runs/$RUN/events -H "$H"     # SSE: status/step/approv
 ```bash
 make sync                       # uv sync --frozen (venv in /tmp/agentloom/venv)
 make test                       # unit + integration; starts Postgres 16 on :55433 under /tmp/pyapi/pg
+# macOS with Postgres.app: PG_BIN=/Applications/Postgres.app/Contents/Versions/latest/bin make test
 eval "$(bash scripts/test-db.sh url | sed 's/^/export /')"; make migrate
 AL_REDIS_URL=redis://localhost:6379/0 make run-api
 ```

@@ -62,6 +62,8 @@ class Settings(BaseSettings):
     llm_base_url: str = "http://localhost:11434/v1"
     llm_model: str = "llama3.1:8b"
     llm_api_key: SecretStr | None = None
+    # Model routing per task (core/llm/routing.py): "plan=anthropic:claude-opus-5-6,route=openai:gpt-4.1-mini"
+    llm_routes: Annotated[dict[str, str], NoDecode] = Field(default_factory=dict)
 
     otel_exporter_otlp_endpoint: str | None = None
     sentry_dsn: SecretStr | None = None
@@ -108,6 +110,14 @@ class Settings(BaseSettings):
     def _split_csv(cls, v: object) -> object:
         if isinstance(v, str):
             return [p.strip() for p in v.split(",") if p.strip()]
+        return v
+
+    @field_validator("llm_routes", mode="before")
+    @classmethod
+    def _split_routes(cls, v: object) -> object:
+        if isinstance(v, str):
+            pairs = [p.strip() for p in v.split(",") if p.strip()]
+            return dict(p.split("=", 1) for p in pairs if "=" in p)
         return v
 
     @model_validator(mode="after")
