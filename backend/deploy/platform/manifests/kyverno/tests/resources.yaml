@@ -1,0 +1,123 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: good
+  namespace: agentloom-prod
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+  containers:
+  - name: api
+    image: harbor.example.internal/agentloom/python:sha-abc1234
+    securityContext:
+      allowPrivilegeEscalation: false
+    resources:
+      requests:
+        cpu: 250m
+        memory: 384Mi
+      limits:
+        memory: 768Mi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: from-dockerhub
+  namespace: agentloom-prod
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+  containers:
+  - name: api
+    image: docker.io/library/nginx:1.29
+    securityContext:
+      allowPrivilegeEscalation: false
+    resources:
+      requests:
+        cpu: 250m
+        memory: 384Mi
+      limits:
+        memory: 768Mi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: latest-tag
+  namespace: agentloom-prod
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+  containers:
+  - name: api
+    image: harbor.example.internal/agentloom/python:latest
+    securityContext:
+      allowPrivilegeEscalation: false
+    resources:
+      requests:
+        cpu: 250m
+        memory: 384Mi
+      limits:
+        memory: 768Mi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: no-tag
+  namespace: agentloom-prod
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+  containers:
+  - name: api
+    image: harbor.example.internal/agentloom/python
+    securityContext:
+      allowPrivilegeEscalation: false
+    resources:
+      requests:
+        cpu: 250m
+        memory: 384Mi
+      limits:
+        memory: 768Mi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: root
+  namespace: agentloom-prod
+spec:
+  securityContext:
+    runAsNonRoot: false
+    runAsUser: 10001
+  containers:
+  - name: api
+    image: harbor.example.internal/agentloom/python:sha-abc1234
+    securityContext:
+      allowPrivilegeEscalation: false
+      runAsUser: 0
+    resources:
+      requests:
+        cpu: 250m
+        memory: 384Mi
+      limits:
+        memory: 768Mi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: no-limits
+  namespace: agentloom-prod
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+  containers:
+  - name: api
+    image: harbor.example.internal/agentloom/python:sha-abc1234
+    securityContext:
+      allowPrivilegeEscalation: false
+    resources:
+      requests:
+        cpu: 100m

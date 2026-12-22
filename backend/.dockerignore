@@ -1,0 +1,15 @@
+.git
+.github
+.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.mypy_cache
+.ruff_cache
+services/toolgate/target
+deploy/terraform/**/.terraform
+node_modules
+*.log
+.env
+.env.*
+!deploy/docker/.env.example

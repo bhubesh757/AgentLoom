@@ -1,0 +1,5 @@
+# k3s_* variables are cluster-wide (shared by k3s_server, k3s_agent, inventory and upgrade-k3s.yml),
+# so the per-role prefix rule does not fit them.
+skip_list:
+  - var-naming[no-role-prefix]
+offline: true

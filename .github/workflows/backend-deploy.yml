@@ -1,0 +1,150 @@
+# GitOps deploy. Argo CD watches values-<env>.yaml on main.
+#   1) release succeeds on main -> PR bumping image tags in values-staging.yaml (auto-merged)
+#   2) Argo CD auto-syncs staging -> smoke test waits for the new version and runs a flow
+#   3) `production` environment (required reviewers) -> bump values-prod.yaml -> argocd sync -> smoke
+# Rollback: run this workflow by hand with an older sha (workflow_dispatch).
+name: backend-deploy
+
+on:
+  # Manual until a k3s cluster + Argo CD exist (see backend/docs/DEPLOY.md).
+  # To automate: add a workflow_run trigger on backend-release (completed, main).
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Full git sha whose images to deploy (rollback = an older sha)"
+        required: true
+      skip_staging:
+        description: "Skip staging (emergency rollback only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  CHART_DIR: backend/deploy/helm/agentloom
+
+jobs:
+  resolve:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.s.outputs.sha }}
+      tag: ${{ steps.s.outputs.tag }}
+    steps:
+      - id: s
+        env:
+          INPUT_SHA: ${{ inputs.sha }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          sha="${INPUT_SHA:-$RUN_SHA}"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad sha '$sha'"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-${sha:0:7}" >> "$GITHUB_OUTPUT"
+
+  staging:
+    needs: resolve
+    if: ${{ !inputs.skip_staging }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: staging
+      url: https://api.staging.agentloom.example.com
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main }
+      - name: Verify image signatures before deploying
+        uses: sigstore/cosign-installer@v3
+      - env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.repository }}
+        run: |
+          for img in python toolgate; do
+            cosign verify "ghcr.io/${OWNER}/agentloom-${img}:${TAG}" \
+              --certificate-identity-regexp "^https://github.com/${REPO}/.github/workflows/release.yml@" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          done
+      - name: Bump staging image tags
+        env: { TAG: "${{ needs.resolve.outputs.tag }}" }
+        run: bash backend/deploy/scripts/bump-image-tag.sh "$CHART_DIR/values-staging.yaml" "$TAG"
+      - name: Open + auto-merge PR
+        id: pr
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: deploy/staging-${{ needs.resolve.outputs.tag }}
+          title: "deploy(staging): ${{ needs.resolve.outputs.tag }}"
+          commit-message: "deploy(staging): images ${{ needs.resolve.outputs.tag }}"
+          body: "Automated by deploy.yml for ${{ needs.resolve.outputs.sha }}."
+          labels: deploy, staging
+          delete-branch: true
+      - name: Enable auto-merge
+        if: steps.pr.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ steps.pr.outputs.pull-request-number }}
+        run: gh pr merge "$PR" --squash --auto
+      - name: Smoke test staging (waits for Argo CD to roll out this version)
+        env:
+          BASE_URL: https://api.staging.agentloom.example.com
+          EXPECT_VERSION: ${{ needs.resolve.outputs.sha }}
+          SMOKE_API_KEY: ${{ secrets.STAGING_SMOKE_API_KEY }}
+        run: bash backend/deploy/scripts/smoke.sh
+
+  production:
+    needs: [resolve, staging]
+    if: ${{ always() && needs.resolve.result == 'success' && (needs.staging.result == 'success' || inputs.skip_staging) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment:
+      name: production            # required reviewers configured in repo settings = manual gate
+      url: https://api.agentloom.example.com
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main }
+      - name: Bump prod image tags
+        env: { TAG: "${{ needs.resolve.outputs.tag }}" }
+        run: bash backend/deploy/scripts/bump-image-tag.sh "$CHART_DIR/values-prod.yaml" "$TAG"
+      - name: Open + merge PR
+        id: pr
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: deploy/prod-${{ needs.resolve.outputs.tag }}
+          title: "deploy(prod): ${{ needs.resolve.outputs.tag }}"
+          commit-message: "deploy(prod): images ${{ needs.resolve.outputs.tag }}"
+          body: "Approved via the production environment for ${{ needs.resolve.outputs.sha }}."
+          labels: deploy, production
+          delete-branch: true
+      - name: Merge
+        if: steps.pr.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ steps.pr.outputs.pull-request-number }}
+        run: gh pr merge "$PR" --squash --auto && sleep 20
+      - name: Install argocd CLI
+        run: |
+          curl -fsSL -o /usr/local/bin/argocd https://github.com/argoproj/argo-cd/releases/download/v2.13.2/argocd-linux-amd64
+          chmod +x /usr/local/bin/argocd
+      - name: Argo CD sync prod (manual-sync app)
+        env:
+          ARGOCD_SERVER: ${{ secrets.ARGOCD_SERVER }}
+          ARGOCD_AUTH_TOKEN: ${{ secrets.ARGOCD_PROD_TOKEN }}
+        run: |
+          argocd app sync agentloom-prod --grpc-web --prune --timeout 900
+          argocd app wait agentloom-prod --grpc-web --health --timeout 1200
+      - name: Smoke test prod
+        env:
+          BASE_URL: https://api.agentloom.example.com
+          EXPECT_VERSION: ${{ needs.resolve.outputs.sha }}
+          SMOKE_API_KEY: ${{ secrets.PROD_SMOKE_API_KEY }}
+        run: bash backend/deploy/scripts/smoke.sh

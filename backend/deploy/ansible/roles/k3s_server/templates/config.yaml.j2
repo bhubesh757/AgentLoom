@@ -1,0 +1,50 @@
+# {{ ansible_managed }}
+{% if k3s_cluster_init %}
+cluster-init: true
+{% else %}
+server: https://{{ k3s_api_endpoint }}:6443
+{% endif %}
+token: {{ k3s_token | to_json }}
+node-ip: {{ node_ip }}
+advertise-address: {{ node_ip }}
+tls-san:
+  - {{ k3s_api_endpoint }}
+  - {{ gateway_vip }}
+  - {{ ansible_host }}
+cluster-cidr: {{ cluster_cidr }}
+service-cidr: {{ service_cidr }}
+flannel-backend: {{ k3s_flannel_backend }}
+disable:
+{% for d in k3s_disable %}
+  - {{ d }}
+{% endfor %}
+secrets-encryption: true
+protect-kernel-defaults: true
+write-kubeconfig-mode: "0600"
+embedded-registry: false
+etcd-snapshot-schedule-cron: "0 */6 * * *"
+etcd-snapshot-retention: 28
+{% if k3s_etcd_s3_enabled %}
+etcd-s3: true
+etcd-s3-endpoint: {{ k3s_etcd_s3_endpoint }}
+etcd-s3-bucket: {{ k3s_etcd_s3_bucket }}
+etcd-s3-folder: {{ k3s_etcd_s3_folder }}
+etcd-s3-access-key: {{ k3s_etcd_s3_access_key | to_json }}
+etcd-s3-secret-key: {{ k3s_etcd_s3_secret_key | to_json }}
+{% endif %}
+{% if k3s_node_taint_servers %}
+node-taint:
+  - node-role.kubernetes.io/control-plane:NoSchedule
+{% endif %}
+kube-apiserver-arg:
+  - audit-log-path=/var/log/k3s-audit.log
+  - audit-policy-file=/etc/rancher/k3s/audit-policy.yaml
+  - audit-log-maxage=30
+  - audit-log-maxbackup=10
+  - audit-log-maxsize=100
+  - enable-admission-plugins=NodeRestriction
+kubelet-arg:
+  - max-pods=150
+  - system-reserved=cpu=250m,memory=512Mi
+  - kube-reserved=cpu=250m,memory=512Mi
+  - eviction-hard=memory.available<300Mi,nodefs.available<10%

@@ -1,0 +1,816 @@
+# AgentLoom platform app-of-apps. Every component is open source and self-hosted.
+# The root Application (deploy/ansible role argocd_bootstrap) renders this chart with values-<env>.yaml.
+# Chart versions: "verified" = read from the chart repo index on 2026-12-22; "pin-check" = the repo was
+# not reachable from the build sandbox, confirm the version before the first sync (docs/OPEN_SOURCE.md).
+# Strings in `values` may use templates, e.g. {{ .Values.global.domain }}.
+
+global:
+  env: staging
+  domain: staging.agentloom.example.com
+  repoURL: https://github.com/bhubesh757/AgentLoom.git
+  revision: main
+  manifestsPath: backend/deploy
+  harbor: harbor.example.internal          # placeholder registry host (TLS via cert-manager)
+  minio:
+    endpoint: http://minio.minio.svc:9000   # in-cluster MinIO (app data, Loki, Tempo, Langfuse)
+    offsiteEndpoint: https://minio-offsite.example.internal  # backups (CNPG, Velero) leave the cluster
+  storageClass: longhorn
+
+# Namespace labels. gateway-access = may attach HTTPRoutes to the public Gateway.
+namespaces:
+  "agentloom-{{ .Values.global.env }}": { agentloom.io/gateway-access: "true", pod-security.kubernetes.io/enforce: restricted }
+  agentloom-data: { pod-security.kubernetes.io/enforce: restricted }
+  keycloak: { agentloom.io/gateway-access: "true", pod-security.kubernetes.io/enforce: baseline }
+  harbor: { agentloom.io/gateway-access: "true", pod-security.kubernetes.io/enforce: baseline }
+  argocd: { agentloom.io/gateway-access: "true", pod-security.kubernetes.io/enforce: baseline }
+  monitoring: { agentloom.io/gateway-access: "true", pod-security.kubernetes.io/enforce: privileged }    # node-exporter
+  observability: { agentloom.io/gateway-access: "true", pod-security.kubernetes.io/enforce: privileged } # otel filelog hostPath
+  envoy-gateway-system: { pod-security.kubernetes.io/enforce: baseline }
+  openbao: { pod-security.kubernetes.io/enforce: baseline }
+  minio: { pod-security.kubernetes.io/enforce: baseline }
+  llm: { pod-security.kubernetes.io/enforce: baseline }
+  metallb-system: { pod-security.kubernetes.io/enforce: privileged }
+  longhorn-system: { pod-security.kubernetes.io/enforce: privileged }
+
+apps:
+  # ---------------- wave -20: CRDs and operators ----------------
+  cert-manager:
+    enabled: true
+    wave: -20
+    namespace: cert-manager
+    repoURL: https://charts.jetstack.io
+    chart: cert-manager
+    version: v1.19.2            # pin-check
+    values:
+      crds: { enabled: true, keep: true }
+      config:
+        apiVersion: controller.config.cert-manager.io/v1alpha1
+        kind: ControllerConfiguration
+        enableGatewayAPI: true
+      prometheus: { enabled: true, servicemonitor: { enabled: true, labels: { release: kube-prometheus-stack } } }
+
+  envoy-gateway:
+    enabled: true
+    wave: -20
+    namespace: envoy-gateway-system
+    repoURL: docker.io/envoyproxy            # OCI
+    chart: gateway-helm
+    version: v1.10.1            # verified (OCI tags)
+    releaseName: eg
+    serverSideApply: true
+    values:
+      config:
+        envoyGateway:
+          gateway: { controllerName: gateway.envoyproxy.io/gatewayclass-controller }
+          # Global rate limit (BackendTrafficPolicy type Global) keeps counters in a small, auth-less
+          # Valkey inside envoy-gateway-system, reachable only from the rate-limit pod (NetworkPolicy).
+          rateLimit:
+            backend:
+              type: Redis
+              redis: { url: valkey-ratelimit.envoy-gateway-system.svc.cluster.local:6379 }
+          extensionApis: { enableEnvoyPatchPolicy: false, enableBackend: false }
+      deployment:
+        replicas: 2
+        envoyGateway:
+          resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 1Gi } }
+
+  metallb:
+    enabled: true               # bare metal / Proxmox. Off on Hetzner Cloud (floating IP instead)
+    wave: -20
+    namespace: metallb-system
+    repoURL: https://metallb.github.io/metallb
+    chart: metallb
+    version: 0.16.2             # verified
+    values:
+      prometheus:
+        serviceAccount: kube-prometheus-stack-prometheus
+        namespace: monitoring
+        serviceMonitor: { enabled: true }
+
+  longhorn:
+    enabled: true
+    wave: -20
+    namespace: longhorn-system
+    repoURL: https://charts.longhorn.io
+    chart: longhorn
+    version: 1.13.1             # verified
+    values:
+      persistence: { defaultClass: true, defaultClassReplicaCount: 3, reclaimPolicy: Retain }
+      defaultSettings:
+        defaultReplicaCount: 3
+        storageMinimalAvailablePercentage: 15
+        nodeDownPodDeletionPolicy: delete-both-statefulset-and-deployment-pod
+        replicaSoftAntiAffinity: false
+      metrics: { serviceMonitor: { enabled: true } }
+      preUpgradeChecker: { jobEnabled: false }   # Argo CD has no pre-upgrade hook semantics for it
+
+  cloudnative-pg:
+    enabled: true
+    wave: -20
+    namespace: cnpg-system
+    repoURL: https://cloudnative-pg.github.io/charts
+    chart: cloudnative-pg
+    version: 0.30.0             # verified (operator 1.31.0)
+    serverSideApply: true
+    values:
+      monitoring: { podMonitorEnabled: true, grafanaDashboard: { create: true } }
+
+  cnpg-barman-plugin:
+    enabled: true
+    wave: -19                   # needs cert-manager + CNPG
+    namespace: cnpg-system
+    repoURL: https://cloudnative-pg.github.io/charts
+    chart: plugin-barman-cloud
+    version: 0.9.0              # verified
+    serverSideApply: true
+
+  external-secrets:
+    enabled: true
+    wave: -20
+    namespace: external-secrets
+    repoURL: https://charts.external-secrets.io
+    chart: external-secrets
+    version: 3.0.0              # verified
+    serverSideApply: true
+    values:
+      installCRDs: true
+      serviceMonitor: { enabled: true, additionalLabels: { release: kube-prometheus-stack } }
+
+  kyverno:
+    enabled: true
+    wave: -20
+    namespace: kyverno
+    repoURL: https://kyverno.github.io/kyverno
+    chart: kyverno
+    version: 3.10.0             # verified (Kyverno 1.20)
+    serverSideApply: true
+    values:
+      admissionController: { replicas: 3 }
+      backgroundController: { replicas: 2 }
+      cleanupController: { replicas: 2 }
+      reportsController: { replicas: 2 }
+      config:
+        # Never block the platform's own namespaces; policies target workload namespaces.
+        resourceFiltersExcludeNamespaces: [kube-system, kyverno, cert-manager, longhorn-system, metallb-system]
+
+  keda:
+    enabled: true
+    wave: -20
+    namespace: keda
+    repoURL: https://kedacore.github.io/charts
+    chart: keda
+    version: 2.18.1             # pin-check
+    serverSideApply: true
+    values:
+      prometheus:
+        operator: { enabled: true, serviceMonitor: { enabled: true, additionalLabels: { release: kube-prometheus-stack } } }
+        metricServer: { enabled: true, serviceMonitor: { enabled: true, additionalLabels: { release: kube-prometheus-stack } } }
+
+  argo-rollouts:
+    enabled: true
+    wave: -20
+    namespace: argo-rollouts
+    repoURL: https://argoproj.github.io/argo-helm
+    chart: argo-rollouts
+    version: 2.44.2             # verified
+    values:
+      controller:
+        replicas: 2
+        metrics: { enabled: true, serviceMonitor: { enabled: true, additionalLabels: { release: kube-prometheus-stack } } }
+        # Gateway API traffic splitting for canaries (optional, see docs/DEPLOY.md)
+        trafficRouterPlugins:
+          - name: argoproj-labs/gatewayAPI
+            location: https://github.com/argoproj-labs/rollouts-plugin-trafficrouter-gatewayapi/releases/download/v0.8.0/gatewayapi-plugin-linux-amd64
+      dashboard: { enabled: false }
+
+  kube-prometheus-stack:
+    enabled: true
+    wave: -20
+    namespace: monitoring
+    repoURL: https://prometheus-community.github.io/helm-charts
+    chart: kube-prometheus-stack
+    version: 96.9.3             # verified
+    serverSideApply: true       # CRDs are too big for client-side apply
+    values:
+      crds: { enabled: true }
+      # k3s runs these inside the k3s process, not as pods
+      kubeControllerManager: { enabled: false }
+      kubeScheduler: { enabled: false }
+      kubeProxy: { enabled: false }
+      kubeEtcd: { enabled: false }
+      prometheus:
+        prometheusSpec:
+          replicas: 2
+          retention: 15d
+          retentionSize: 45GB
+          ruleSelectorNilUsesHelmValues: false
+          serviceMonitorSelectorNilUsesHelmValues: false
+          podMonitorSelectorNilUsesHelmValues: false
+          enableRemoteWriteReceiver: true          # OTel collector pushes span metrics here
+          enableFeatures: [exemplar-storage]
+          storageSpec:
+            volumeClaimTemplate:
+              spec: { storageClassName: "{{ .Values.global.storageClass }}", resources: { requests: { storage: 50Gi } } }
+          resources: { requests: { cpu: 500m, memory: 2Gi }, limits: { memory: 6Gi } }
+      alertmanager:
+        alertmanagerSpec:
+          replicas: 2
+          storage:
+            volumeClaimTemplate:
+              spec: { storageClassName: "{{ .Values.global.storageClass }}", resources: { requests: { storage: 2Gi } } }
+        # Pages (SLO burn, severity=page) vs tickets (severity=ticket). Receivers are placeholders.
+        config:
+          route:
+            receiver: ticket
+            group_by: [alertname, service, namespace]
+            routes:
+              - receiver: page
+                matchers: ['severity="page"']
+              - receiver: "null"
+                matchers: ['alertname="Watchdog"']
+          receivers:
+            - name: "null"
+            - name: page
+              webhook_configs: [{ url: "http://alert-router.monitoring.svc:8080/page", send_resolved: true }]   # e.g. ntfy / Matrix bridge
+            - name: ticket
+              webhook_configs: [{ url: "http://alert-router.monitoring.svc:8080/ticket", send_resolved: true }]
+      grafana:
+        adminPassword: change-me            # replaced by Keycloak SSO; real value via ESO in prod
+        sidecar:
+          dashboards: { enabled: true, label: grafana_dashboard, searchNamespace: ALL, folderAnnotation: grafana_folder, provider: { foldersFromFilesStructure: true } }
+          datasources: { enabled: true }
+        additionalDataSources:
+          - name: Loki
+            type: loki
+            uid: loki
+            url: http://loki-gateway.monitoring.svc
+            jsonData:
+              derivedFields:
+                - { name: trace_id, matcherRegex: '"trace_id":"(\w+)"', datasourceUid: tempo, url: "$${__value.raw}" }
+          - name: Tempo
+            type: tempo
+            uid: tempo
+            url: http://tempo.monitoring.svc:3200
+            jsonData:
+              tracesToLogsV2: { datasourceUid: loki, filterByTraceID: true }
+              serviceMap: { datasourceUid: prometheus }
+        grafana.ini:
+          server: { root_url: "https://grafana.{{ .Values.global.domain }}" }
+          auth.generic_oauth:
+            enabled: true
+            name: Keycloak
+            client_id: grafana
+            scopes: openid profile email roles
+            auth_url: "https://auth.{{ .Values.global.domain }}/realms/agentloom/protocol/openid-connect/auth"
+            token_url: http://keycloak-keycloakx-http.keycloak.svc:8080/realms/agentloom/protocol/openid-connect/token
+            api_url: http://keycloak-keycloakx-http.keycloak.svc:8080/realms/agentloom/protocol/openid-connect/userinfo
+            role_attribute_path: "contains(realm_access.roles[*], 'admin') && 'Admin' || 'Viewer'"
+        persistence: { enabled: true, storageClassName: "{{ .Values.global.storageClass }}", size: 5Gi }
+
+  # ---------------- wave -10: cluster config (CRs for the operators above) ----------------
+  platform-config:
+    enabled: true
+    wave: -10
+    namespace: default
+    path: platform/manifests/cluster        # small Helm chart: issuers, gateway, WAF, MetalLB pool, storage, secret store, routes
+    helmValues:
+      domain: "{{ .Values.global.domain }}"
+      clusterIssuer: letsencrypt-prod
+      metallb: { enabled: true, addresses: ["10.40.1.240-10.40.1.250"] }   # change-me
+      waf: { enabled: true, engine: "On", image: "{{ .Values.global.harbor }}/mirror/coraza-proxy-wasm:0.6.0" }
+  kyverno-policies:
+    enabled: true
+    wave: -10
+    namespace: kyverno
+    path: platform/manifests/kyverno
+
+  # ---------------- wave 0: data + identity + secrets ----------------
+  openbao:
+    enabled: true
+    wave: -5
+    namespace: openbao
+    repoURL: https://openbao.github.io/openbao-helm
+    chart: openbao
+    version: 0.30.9             # verified (OpenBao 2.7)
+    values:
+      injector: { enabled: false }          # apps get secrets through External Secrets only
+      server:
+        ha:
+          enabled: true
+          replicas: 3
+          raft:
+            enabled: true
+            setNodeId: true
+            config: |
+              ui = true
+              listener "tcp" {
+                tls_disable = 1          # TLS ends at Envoy; in-cluster traffic limited by NetworkPolicy
+                address = "[::]:8200"
+                cluster_address = "[::]:8201"
+                telemetry { unauthenticated_metrics_access = true }
+              }
+              storage "raft" {
+                path = "/openbao/data"
+                retry_join { leader_api_addr = "http://openbao-0.openbao-internal:8200" }
+                retry_join { leader_api_addr = "http://openbao-1.openbao-internal:8200" }
+                retry_join { leader_api_addr = "http://openbao-2.openbao-internal:8200" }
+              }
+              telemetry { prometheus_retention_time = "30s" disable_hostname = true }
+              service_registration "kubernetes" {}
+        dataStorage: { enabled: true, size: 10Gi, storageClass: "{{ .Values.global.storageClass }}" }
+        auditStorage: { enabled: true, size: 10Gi, storageClass: "{{ .Values.global.storageClass }}" }
+      serverTelemetry: { serviceMonitor: { enabled: true, selectors: { release: kube-prometheus-stack } } }
+      ui: { enabled: true }
+
+  minio:
+    enabled: true
+    wave: -5
+    namespace: minio
+    # MinIO stopped publishing community images/charts in 2025; build the image from source into Harbor
+    # (docs/OPEN_SOURCE.md) or swap for Garage/SeaweedFS (S3-compatible, also open source).
+    repoURL: https://charts.min.io
+    chart: minio
+    version: 5.4.0              # pin-check
+    values:
+      mode: distributed
+      replicas: 4
+      image: { repository: "{{ .Values.global.harbor }}/mirror/minio", tag: RELEASE.2025-10-15T17-29-55Z }
+      existingSecret: minio-root            # ESO from OpenBao
+      persistence: { enabled: true, storageClass: "{{ .Values.global.storageClass }}", size: 200Gi }
+      resources: { requests: { cpu: 250m, memory: 1Gi } }
+      metrics: { serviceMonitor: { enabled: true, additionalLabels: { release: kube-prometheus-stack } } }
+      buckets: []                           # buckets + users come from deploy/opentofu/stacks/objectstore
+
+  data:
+    enabled: true
+    wave: -3
+    namespace: agentloom-data
+    path: platform/manifests/data           # small Helm chart: CNPG clusters + Pooler + PITR backups, ExternalSecrets
+    helmValues:
+      env: "{{ .Values.global.env }}"
+      offsiteS3: "{{ .Values.global.minio.offsiteEndpoint }}"
+
+  valkey:
+    enabled: true
+    wave: 0
+    namespace: agentloom-data
+    repoURL: https://valkey-io.github.io/valkey-helm
+    chart: valkey
+    version: 1.1.1              # verified (Valkey 9.2)
+    values:
+      # Primary + 2 replicas, Sentinel failover, HAProxy in front so clients keep one address:
+      # valkey-haproxy.agentloom-data.svc:6379 (always the current primary).
+      replica: { enabled: true, replicas: 3, minReplicasToWrite: 1, minReplicasMaxLag: 10 }
+      sentinel: { enabled: true, replicas: 3, quorum: 2, existingSecret: valkey-auth, passwordKey: sentinel, podDisruptionBudget: { enabled: true, maxUnavailable: 1 } }
+      haproxy: { enabled: true, replicas: 2, podDisruptionBudget: { enabled: true, maxUnavailable: 1 } }
+      auth:
+        enabled: true
+        usersExistingSecret: valkey-auth     # ESO from OpenBao; key "default" = password
+        aclUsers:
+          default: { permissions: "~* &* +@all" }
+      persistence: { enabled: true, size: 10Gi, storageClass: "{{ .Values.global.storageClass }}" }
+      # Streams are the run queue: AOF so a restart loses at most ~1 s (the Postgres outbox re-publishes anyway).
+      extraConfig: |
+        appendonly yes
+        appendfsync everysec
+        maxmemory-policy noeviction
+      resources: { requests: { cpu: 100m, memory: 512Mi }, limits: { memory: 2Gi } }
+
+  valkey-ratelimit:
+    enabled: true
+    wave: -15
+    namespace: envoy-gateway-system
+    repoURL: https://valkey-io.github.io/valkey-helm
+    chart: valkey
+    version: 1.1.1
+    releaseName: valkey-ratelimit
+    values:
+      fullnameOverride: valkey-ratelimit
+      networkPolicy: { enabled: true, allowExternal: false }
+      resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 256Mi } }
+
+  keycloak:
+    enabled: true
+    wave: 0
+    namespace: keycloak
+    repoURL: https://codecentric.github.io/helm-charts
+    chart: keycloakx
+    version: 7.4.1              # verified (Keycloak 26.8)
+    releaseName: keycloak
+    values:
+      replicas: 2
+      command: ["/opt/keycloak/bin/kc.sh", "start", "--import-realm"]
+      http: { relativePath: "/" }
+      proxy: { enabled: true, mode: xforwarded }
+      database:
+        vendor: postgres
+        hostname: keycloak-pg-rw.keycloak.svc
+        port: 5432
+        database: keycloak
+        username: keycloak
+        existingSecret: keycloak-pg-app       # created by CNPG for the keycloak-pg cluster
+        existingSecretKey: password
+      extraEnv: |
+        - name: KC_HOSTNAME
+          value: "https://auth.{{ .Values.global.domain }}"
+        - name: KC_HEALTH_ENABLED
+          value: "true"
+        - name: KC_METRICS_ENABLED
+          value: "true"
+        - name: KC_CACHE
+          value: ispn
+        - name: KC_CACHE_STACK
+          value: kubernetes
+        - name: JAVA_OPTS_APPEND
+          value: "-Djgroups.dns.query=keycloak-headless.keycloak.svc.cluster.local"
+        - name: KC_BOOTSTRAP_ADMIN_USERNAME
+          valueFrom: { secretKeyRef: { name: keycloak-admin, key: username } }
+        - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+          valueFrom: { secretKeyRef: { name: keycloak-admin, key: password } }
+      extraVolumes: |
+        - name: realm
+          configMap: { name: keycloak-realm-agentloom }
+      extraVolumeMounts: |
+        - name: realm
+          mountPath: /opt/keycloak/data/import
+          readOnly: true
+      serviceMonitor: { enabled: true, labels: { release: kube-prometheus-stack } }
+      podDisruptionBudget: { minAvailable: 1 }
+      resources: { requests: { cpu: 250m, memory: 1Gi }, limits: { memory: 2Gi } }
+  keycloak-config:
+    enabled: true
+    wave: -1
+    namespace: keycloak
+    path: keycloak                           # small Helm chart: realm ConfigMap from deploy/keycloak/realm-agentloom.json
+    helmValues:
+      demoUsers: false
+      webRedirectUris: ["https://app.{{ .Values.global.domain }}/*"]
+      grafanaRedirectUris: ["https://grafana.{{ .Values.global.domain }}/login/generic_oauth"]
+
+  harbor:
+    enabled: true
+    wave: 0
+    namespace: harbor
+    repoURL: https://helm.goharbor.io
+    chart: harbor
+    version: 1.18.0             # pin-check (Harbor 2.14)
+    values:
+      expose:
+        type: clusterIP                      # Envoy Gateway route in manifests/cluster
+        tls: { enabled: false }
+      externalURL: "https://{{ .Values.global.harbor }}"
+      existingSecretAdminPassword: harbor-admin
+      persistence:
+        enabled: true
+        imageChartStorage:
+          type: s3
+          s3:
+            region: us-east-1
+            bucket: "agentloom-{{ .Values.global.env }}-harbor"
+            regionendpoint: "{{ .Values.global.minio.endpoint }}"
+            existingSecret: harbor-s3          # REGISTRY_STORAGE_S3_ACCESSKEY / _SECRETKEY
+            secure: false
+            v4auth: true
+      database:
+        type: external
+        external: { host: harbor-pg-rw.harbor.svc, port: "5432", username: harbor, coreDatabase: registry, existingSecret: harbor-pg-app, sslmode: require }
+      redis:
+        type: external
+        external: { addr: "valkey-haproxy.agentloom-data.svc:6379", existingSecret: harbor-valkey }
+      trivy: { enabled: true }               # scan on push
+      metrics: { enabled: true, serviceMonitor: { enabled: true, additionalLabels: { release: kube-prometheus-stack } } }
+
+  velero:
+    enabled: true
+    wave: 0
+    namespace: velero
+    repoURL: https://vmware-tanzu.github.io/helm-charts
+    chart: velero
+    version: 12.2.6             # verified (Velero 1.18)
+    values:
+      deployNodeAgent: true                  # file-system backup of Longhorn volumes (kopia)
+      initContainers:
+        - name: velero-plugin-for-aws        # plain S3 API client, talks to MinIO (no AWS involved)
+          image: velero/velero-plugin-for-aws:v1.13.0
+          volumeMounts: [{ mountPath: /target, name: plugins }]
+      credentials: { useSecret: true, existingSecret: velero-s3 }
+      configuration:
+        backupStorageLocation:
+          - name: offsite-minio
+            provider: aws
+            bucket: "agentloom-{{ .Values.global.env }}-velero"
+            default: true
+            config: { region: us-east-1, s3ForcePathStyle: "true", s3Url: "{{ .Values.global.minio.offsiteEndpoint }}" }
+        volumeSnapshotLocation: []
+        defaultVolumesToFsBackup: true
+      schedules:
+        nightly:
+          schedule: "30 20 * * *"            # 02:00 IST
+          useOwnerReferencesInBackup: false
+          template:
+            ttl: 720h
+            includedNamespaces: ["agentloom-*", keycloak, openbao, harbor, argocd, monitoring]
+            # Postgres data is backed up by CNPG/Barman (PITR); skip its PVCs here.
+            labelSelector:
+              matchExpressions: [{ key: cnpg.io/cluster, operator: DoesNotExist }]
+      metrics: { serviceMonitor: { enabled: true, additionalLabels: { release: kube-prometheus-stack } } }
+
+  # ---------------- wave 5: observability + LLM ----------------
+  loki:
+    enabled: true
+    wave: 5
+    namespace: monitoring
+    repoURL: https://grafana.github.io/helm-charts
+    chart: loki
+    version: 7.7.0              # verified (Loki 3.6)
+    values:
+      deploymentMode: SimpleScalable
+      loki:
+        auth_enabled: false
+        schemaConfig:
+          configs:
+            - { from: "2026-01-01", store: tsdb, object_store: s3, schema: v13, index: { prefix: loki_index_, period: 24h } }
+        storage:
+          type: s3
+          bucketNames: { chunks: "agentloom-{{ .Values.global.env }}-loki", ruler: "agentloom-{{ .Values.global.env }}-loki", admin: "agentloom-{{ .Values.global.env }}-loki" }
+          s3: { endpoint: "{{ .Values.global.minio.endpoint }}", s3ForcePathStyle: true, insecure: true, region: us-east-1 }
+        limits_config: { retention_period: 744h, ingestion_rate_mb: 16 }
+        compactor: { retention_enabled: true, delete_request_store: s3 }
+      backend: { replicas: 2 }
+      read: { replicas: 2 }
+      write: { replicas: 3 }
+      minio: { enabled: false }
+      chunksCache: { enabled: false }
+      resultsCache: { enabled: false }
+      lokiCanary: { enabled: false }
+      test: { enabled: false }
+      monitoring: { serviceMonitor: { enabled: true, labels: { release: kube-prometheus-stack } } }
+      global:
+        extraEnvFrom: [{ secretRef: { name: loki-s3 } }]   # AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY = MinIO service account
+      backend_extraArgs: ["-config.expand-env=true"]
+
+  tempo:
+    enabled: true
+    wave: 5
+    namespace: monitoring
+    repoURL: https://grafana.github.io/helm-charts
+    chart: tempo
+    version: 1.24.4             # verified (Tempo 2.9, single binary; tempo-distributed when traffic grows)
+    values:
+      tempo:
+        retention: 336h
+        metricsGenerator: { enabled: true, remoteWriteUrl: "http://kube-prometheus-stack-prometheus.monitoring.svc:9090/api/v1/write" }
+        storage:
+          trace:
+            backend: s3
+            s3: { bucket: "agentloom-{{ .Values.global.env }}-tempo", endpoint: "minio.minio.svc:9000", insecure: true, forcepathstyle: true }
+        extraEnvFrom: [{ secretRef: { name: tempo-s3 } }]
+      persistence: { enabled: true, storageClassName: "{{ .Values.global.storageClass }}", size: 10Gi }
+      serviceMonitor: { enabled: true, additionalLabels: { release: kube-prometheus-stack } }
+
+  # Collector configs are copies of observability/otel-collector/{agent,gateway}.yaml
+  # (deploy/scripts/sync-observability.sh writes them here; CI fails on drift).
+  otel-agent:
+    enabled: true
+    wave: 5
+    namespace: observability
+    repoURL: https://open-telemetry.github.io/opentelemetry-helm-charts
+    chart: opentelemetry-collector
+    version: 0.185.0            # verified (collector 0.167; configs validated with otelcol-contrib 0.167)
+    releaseName: otel-collector
+    values:
+      mode: daemonset
+      fullnameOverride: otel-collector
+      image: { repository: otel/opentelemetry-collector-contrib }
+      presets:
+        logsCollection: { enabled: true, includeCollectorLogs: false }   # filelog -> Loki
+        kubernetesAttributes: { enabled: true }
+      service: { enabled: true }          # daemonset service: internalTrafficPolicy Local (node-local)
+      extraEnvs: [{ name: DEPLOY_ENV, value: "{{ .Values.global.env }}" }]
+      resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 1Gi } }
+      serviceMonitor: { enabled: true, extraLabels: { release: kube-prometheus-stack } }
+      # BEGIN agent.yaml
+      config:
+        receivers:
+          otlp:
+            protocols:
+              grpc: { endpoint: "${env:MY_POD_IP}:4317" }
+              http: { endpoint: "${env:MY_POD_IP}:4318" }
+        processors:
+          memory_limiter: { check_interval: 1s, limit_percentage: 80, spike_limit_percentage: 25 }
+          resource:
+            attributes:
+              - { key: deployment.environment, value: "${env:DEPLOY_ENV}", action: upsert }
+          attributes/scrub:
+            actions:
+              - { key: http.request.header.authorization, action: delete }
+              - { key: http.request.header.cookie, action: delete }
+              - { key: llm.prompt, action: delete }
+              - { key: llm.completion, action: delete }
+              - { key: tool.args, action: delete }
+              - { key: db.statement, action: hash }
+              - { key: enduser.id, action: hash }
+              - { key: user.email, action: hash }
+          redaction:
+            allow_all_keys: true
+            blocked_values:
+              - "[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}"   # email
+              - "al_[A-Za-z0-9]{20,}"                               # AgentLoom API keys
+              - "sk-[A-Za-z0-9_-]{20,}"                             # provider keys
+              - "Bearer [A-Za-z0-9._~+/-]+=*"                       # bearer tokens
+          batch: { timeout: 5s, send_batch_size: 1024 }
+        exporters:
+          loadbalancing:
+            routing_key: traceID
+            protocol:
+              otlp: { tls: { insecure: true } }
+            resolver:
+              dns: { hostname: otel-gateway.observability.svc.cluster.local, port: "4317" }
+          otlphttp/loki:
+            endpoint: http://loki-gateway.monitoring.svc/otlp
+          prometheusremotewrite:
+            endpoint: http://kube-prometheus-stack-prometheus.monitoring.svc:9090/api/v1/write
+            resource_to_telemetry_conversion: { enabled: true }
+        extensions:
+          health_check: { endpoint: "${env:MY_POD_IP}:13133" }
+        service:
+          extensions: [health_check]
+          pipelines:
+            traces:
+              receivers: [otlp]
+              processors: [memory_limiter, resource, attributes/scrub, redaction, batch]
+              exporters: [loadbalancing]
+            metrics:
+              receivers: [otlp]
+              processors: [memory_limiter, resource, batch]
+              exporters: [prometheusremotewrite]
+            logs:
+              receivers: [otlp]
+              processors: [memory_limiter, resource, attributes/scrub, redaction, batch]
+              exporters: [otlphttp/loki]
+      # END agent.yaml
+
+  otel-gateway:
+    enabled: true
+    wave: 5
+    namespace: observability
+    repoURL: https://open-telemetry.github.io/opentelemetry-helm-charts
+    chart: opentelemetry-collector
+    version: 0.185.0
+    releaseName: otel-gateway
+    values:
+      mode: deployment
+      replicaCount: 2
+      fullnameOverride: otel-gateway
+      image: { repository: otel/opentelemetry-collector-contrib }
+      service: { clusterIP: None }        # headless: agents load-balance by trace id over pod IPs
+      podDisruptionBudget: { enabled: true, minAvailable: 1 }
+      resources: { requests: { cpu: 200m, memory: 512Mi }, limits: { memory: 2Gi } }
+      serviceMonitor: { enabled: true, extraLabels: { release: kube-prometheus-stack } }
+      # BEGIN gateway.yaml
+      config:
+        receivers:
+          otlp:
+            protocols:
+              grpc: { endpoint: "${env:MY_POD_IP}:4317" }
+        processors:
+          memory_limiter: { check_interval: 1s, limit_percentage: 80, spike_limit_percentage: 25 }
+          tail_sampling:
+            decision_wait: 10s
+            num_traces: 50000
+            policies:
+              - { name: errors, type: status_code, status_code: { status_codes: [ERROR] } }
+              - { name: slow, type: latency, latency: { threshold_ms: 1000 } }
+              - { name: approvals, type: string_attribute, string_attribute: { key: al.node_type, values: [humanApproval] } }
+              - { name: baseline, type: probabilistic, probabilistic: { sampling_percentage: 10 } }
+          batch: { timeout: 5s, send_batch_size: 1024 }
+        connectors:
+          forward/sampling: {}
+          spanmetrics:
+            histogram: { explicit: { buckets: [5ms, 25ms, 50ms, 100ms, 300ms, 1s, 5s, 30s] } }
+            dimensions: [{ name: al.node_type }, { name: http.route }]
+            exemplars: { enabled: true }
+        exporters:
+          otlp/tempo:
+            endpoint: tempo.monitoring.svc:4317
+            tls: { insecure: true }
+          prometheusremotewrite:
+            endpoint: http://kube-prometheus-stack-prometheus.monitoring.svc:9090/api/v1/write
+        extensions:
+          health_check: { endpoint: "${env:MY_POD_IP}:13133" }
+        service:
+          extensions: [health_check]
+          pipelines:
+            traces/in:
+              receivers: [otlp]
+              processors: [memory_limiter]
+              exporters: [spanmetrics, forward/sampling]
+            traces/sampled:
+              receivers: [forward/sampling]
+              processors: [tail_sampling, batch]
+              exporters: [otlp/tempo]
+            metrics/spanmetrics:
+              receivers: [spanmetrics]
+              processors: [memory_limiter, batch]
+              exporters: [prometheusremotewrite]
+      # END gateway.yaml
+
+  clickhouse-operator:          # Langfuse's ClickHouse (ClickHouseCluster + KeeperCluster CRs)
+    enabled: true
+    wave: 0
+    namespace: clickhouse-operator-system
+    repoURL: https://clickhouse.github.io/clickhouse-operator
+    chart: clickhouse-operator
+    version: 0.0.9              # pin-check (Apache-2.0, github.com/ClickHouse/clickhouse-operator)
+    serverSideApply: true
+
+  langfuse:
+    enabled: true
+    wave: 5
+    namespace: observability
+    repoURL: https://langfuse.github.io/langfuse-k8s
+    chart: langfuse
+    version: 2.4.1              # verified (Langfuse 4.98)
+    values:
+      langfuse:
+        salt: { secretKeyRef: { name: langfuse-secrets, key: salt } }
+        encryptionKey: { secretKeyRef: { name: langfuse-secrets, key: encryption-key } }
+        nextauth:
+          url: "https://langfuse.{{ .Values.global.domain }}"
+          secret: { secretKeyRef: { name: langfuse-secrets, key: nextauth-secret } }
+        features: { telemetryEnabled: false, signUpDisabled: true }
+      postgresql:
+        deploy: false                         # CNPG cluster langfuse-pg (manifests/data-observability)
+        host: langfuse-pg-rw.observability.svc
+        port: 5432
+        auth: { username: langfuse, database: langfuse, existingSecret: langfuse-pg-app, secretKeys: { userPasswordKey: password } }
+      redis:
+        deploy: true                          # bundled Valkey sub-chart (cache/queue only)
+      clickhouse:
+        deploy: true
+        auth: { existingSecret: langfuse-clickhouse, existingSecretKey: password }
+      s3:
+        deploy: false
+        bucket: "agentloom-{{ .Values.global.env }}-langfuse"
+        endpoint: "{{ .Values.global.minio.endpoint }}"
+        forcePathStyle: true
+        region: us-east-1
+        accessKeyId: { secretKeyRef: { name: langfuse-s3, key: access-key } }
+        secretAccessKey: { secretKeyRef: { name: langfuse-s3, key: secret-key } }
+
+  glitchtip:
+    enabled: true
+    wave: 5
+    namespace: observability
+    repoURL: https://gitlab.com/api/v4/projects/16325141/packages/helm/stable
+    chart: glitchtip
+    version: 6.0.4              # pin-check
+    values:
+      env:
+        normal:
+          GLITCHTIP_DOMAIN: "https://errors.{{ .Values.global.domain }}"
+          ENABLE_USER_REGISTRATION: "False"
+          GLITCHTIP_MAX_EVENT_LIFE_DAYS: "30"
+      existingSecret: glitchtip-secrets       # SECRET_KEY, DATABASE_URL (glitchtip-pg), REDIS_URL (Valkey db 2)
+      postgresql: { enabled: false }
+      redis: { enabled: false }
+
+  ollama:
+    enabled: true
+    wave: 5
+    namespace: llm
+    repoURL: https://otwld.github.io/ollama-helm
+    chart: ollama
+    version: 1.98.0             # verified
+    values:
+      # CPU default. For GPU nodes use vLLM (OpenAI-compatible, much higher throughput):
+      # vllm-project/production-stack chart, nodeSelector nvidia.com/gpu.present=true, and set the app's
+      # config.llm.baseUrl to http://vllm-router.llm.svc:8000/v1 (docs/DEPLOY.md, "LLM serving").
+      ollama:
+        gpu: { enabled: false }
+        models:
+          pull: ["qwen2.5:7b-instruct", "nomic-embed-text"]
+      persistentVolume: { enabled: true, size: 60Gi, storageClass: "{{ .Values.global.storageClass }}" }
+      resources: { requests: { cpu: "4", memory: 12Gi }, limits: { memory: 16Gi } }
+      securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+
+  # ---------------- wave 10: the AgentLoom app itself (AppProject + ApplicationSet staging/prod) ----------------
+  agentloom-apps:
+    enabled: true
+    wave: 10
+    namespace: argocd
+    path: argocd
+    directoryInclude: "{project.yaml,applicationset.yaml}"
+
+  # ---------------- staging only ----------------
+  chaos-mesh:
+    enabled: false              # true in values-staging.yaml only
+    wave: 5
+    namespace: chaos-mesh
+    repoURL: https://charts.chaos-mesh.org
+    chart: chaos-mesh
+    version: 2.8.0              # pin-check
+    values:
+      chaosDaemon: { runtime: containerd, socketPath: /run/k3s/containerd/containerd.sock }
+      controllerManager: { enableFilterNamespace: true }   # only namespaces annotated chaos-mesh.org/inject=enabled
+      dashboard: { securityMode: true }

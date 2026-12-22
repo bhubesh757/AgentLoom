@@ -1,0 +1,33 @@
+# {{ ansible_managed }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: argocd
+---
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: argo-cd
+  namespace: kube-system
+spec:
+  repo: https://argoproj.github.io/argo-helm
+  chart: argo-cd
+  version: {{ argocd_chart_version }}
+  targetNamespace: argocd
+  valuesContent: |-
+    global:
+      domain: argocd.{{ agentloom_env }}.agentloom.example.com
+    configs:
+      params:
+        server.insecure: true        # TLS ends at Envoy Gateway
+      cm:
+        admin.enabled: true          # bootstrap only; set false after Keycloak SSO works (platform values)
+        kustomize.buildOptions: --enable-helm
+    controller:
+      replicas: 1
+    server:
+      replicas: 2
+    repoServer:
+      replicas: 2
+    redis-ha:
+      enabled: false

@@ -1,0 +1,76 @@
+# Staging (self-hosted k3s, namespace agentloom-staging). Argo CD auto-syncs this file.
+# deploy.yml bumps image.*.tag on every merge to main.
+global:
+  env: staging
+  domain: staging.agentloom.example.com
+  imagePullSecrets: [{ name: harbor-pull }]
+
+image:
+  python:
+    tag: "0.1.0"   # x-release: python-tag
+  toolgate:
+    tag: "0.1.0"   # x-release: toolgate-tag
+  ingress:
+    tag: "0.1.0"   # x-release: ingress-tag
+  web:
+    tag: "0.1.0"   # x-release: web-tag
+
+config:
+  authMode: oidc
+  oidcIssuer: "https://auth.staging.agentloom.example.com/realms/agentloom"
+  oidcAudience: "agentloom-api"
+  corsOrigins: "https://app.staging.agentloom.example.com,https://bhubesh757.github.io"
+  llm:
+    defaultProvider: openai_compatible      # in-cluster Ollama (CPU)
+    baseUrl: "http://ollama.llm.svc:11434/v1"
+    model: "qwen2.5:3b-instruct"
+  toolgate:
+    httpAllowlist: "api.github.com,httpbin.org"
+  web:
+    apiUrl: "https://api.staging.agentloom.example.com"
+    ingressUrl: "https://api.staging.agentloom.example.com"
+    oidcIssuer: "https://auth.staging.agentloom.example.com/realms/agentloom"
+
+externalSecrets:
+  remoteKey: staging/agentloom/app
+
+components:
+  api:
+    hpa: { enabled: true, minReplicas: 2, maxReplicas: 4, cpu: 70 }
+  mcp:
+    hpa: { enabled: true, minReplicas: 1, maxReplicas: 2, cpu: 70 }
+    pdb: { enabled: false, minAvailable: 1 }
+  toolgate:
+    hpa: { enabled: true, minReplicas: 2, maxReplicas: 4, cpu: 60 }
+    pdb: { enabled: true, minAvailable: 1 }
+  ingress:
+    keda:
+      enabled: true
+      minReplicas: 1
+      maxReplicas: 4
+      pollingInterval: 15
+      cooldownPeriod: 300
+      cpu: "70"
+      prometheus:
+        serverAddress: http://kube-prometheus-stack-prometheus.monitoring.svc:9090
+        triggers:
+          - { name: rps, query: 'sum(rate(ing_requests_total{service="ingress",namespace="NAMESPACE"}[1m]))', threshold: "200" }
+    pdb: { enabled: false, minAvailable: 1 }
+  web:
+    hpa: { enabled: true, minReplicas: 1, maxReplicas: 2, cpu: 70 }
+    pdb: { enabled: false, minAvailable: 1 }
+
+worker:
+  lanes:
+    fast: { minReplicas: 1, maxReplicas: 4, pdb: { enabled: false, minAvailable: 1 } }
+    flow: { minReplicas: 1, maxReplicas: 6, pdb: { enabled: false, minAvailable: 1 } }
+    batch: { minReplicas: 0, maxReplicas: 2 }
+
+rollouts:
+  enabled: false
+
+gateway:
+  hosts:
+    app: app.staging.agentloom.example.com
+    api: api.staging.agentloom.example.com
+    mcp: mcp.staging.agentloom.example.com

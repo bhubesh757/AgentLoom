@@ -1,0 +1,259 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+{{- $fn := include "agentloom.fullname" . }}
+{{- $sel := include "agentloom.selectorLabels" . }}
+{{- $d := .Values.deps }}
+{{- $comps := include "agentloom.components" . | fromYaml }}
+{{- $workers := list }}
+{{- range $name, $c := $comps }}{{ if $c.lane }}{{ $workers = append $workers $name }}{{ end }}{{ end }}
+{{- $python := concat (list "api" "mcp" "migrate") $workers }}
+# 1) Default deny for every AgentLoom pod (ingress + egress), DNS allowed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-default-deny
+  labels: {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- $sel | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+---
+# 2) Prometheus scrapes every component; all components send OTLP to the collector.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-observability
+  labels: {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- $sel | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $np.monitoringNamespace }} } }
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $np.otelCollector.namespace }} } }
+      ports:
+        {{- range $np.otelCollector.ports }}
+        - { port: {{ . }}, protocol: TCP }
+        {{- end }}
+---
+# 3) Edge: Envoy Gateway (or a legacy ingress controller) -> web, api, mcp, ingress
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-from-edge
+  labels: {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}] }
+      - { key: app.kubernetes.io/component, operator: In, values: [web, api, mcp, ingress] }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $np.gatewayNamespace }} } }
+        {{- if .Values.ingress.enabled }}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $np.ingressControllerNamespace }} } }
+        {{- end }}
+      ports:
+        - { port: {{ .Values.components.web.port }}, protocol: TCP }
+        - { port: {{ .Values.components.api.port }}, protocol: TCP }
+        - { port: {{ .Values.components.mcp.port }}, protocol: TCP }
+        - { port: {{ .Values.components.ingress.port }}, protocol: TCP }
+---
+# 4) Python pods (api, mcp, migrate, worker lanes) -> Postgres (CNPG primary + PgBouncer), Valkey,
+#    toolgate, Keycloak (JWKS), LLM servers, Langfuse/GlitchTip.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-python-egress
+  labels: {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}] }
+      - { key: app.kubernetes.io/component, operator: In, values: [{{ join ", " $python }}] }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $d.postgres.namespace }} } }
+          podSelector: { matchLabels: { cnpg.io/cluster: {{ $d.postgres.clusterName }} } }
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $d.postgres.namespace }} } }
+          podSelector: { matchLabels: { cnpg.io/poolerName: {{ $d.postgres.poolerName }} } }
+      ports: [{ port: 5432, protocol: TCP }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $d.valkey.namespace }} } }
+          podSelector:
+            matchExpressions:
+              - { key: app.kubernetes.io/name, operator: In, values: [{{ join ", " $d.valkey.podNames }}] }
+      ports: [{ port: {{ $d.valkey.port }}, protocol: TCP }]
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- $sel | nindent 14 }}
+              app.kubernetes.io/component: toolgate
+      ports: [{ port: {{ .Values.components.toolgate.port }}, protocol: TCP }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $d.keycloak.namespace }} } }
+      ports: [{ port: {{ $d.keycloak.port }}, protocol: TCP }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $d.llm.namespace }} } }
+      ports:
+        {{- range $d.llm.ports }}
+        - { port: {{ . }}, protocol: TCP }
+        {{- end }}
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $np.otelCollector.namespace }} } }
+      ports:
+        {{- range $np.observabilityPorts }}
+        - { port: {{ . }}, protocol: TCP }
+        {{- end }}
+---
+# 5) toolgate accepts only api / mcp / worker lanes
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-toolgate-ingress
+  labels: {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- $sel | nindent 6 }}
+      app.kubernetes.io/component: toolgate
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}] }
+              - { key: app.kubernetes.io/component, operator: In, values: [{{ join ", " (concat (list "api" "mcp") $workers) }}] }
+      ports: [{ port: {{ .Values.components.toolgate.port }}, protocol: TCP }]
+---
+# 6) Rust ingress -> api (internal trigger + run lookups) and Valkey (dedupe, buckets, event streams)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-ingress-egress
+  labels: {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- $sel | nindent 6 }}
+      app.kubernetes.io/component: ingress
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- $sel | nindent 14 }}
+              app.kubernetes.io/component: api
+      ports: [{ port: {{ .Values.components.api.port }}, protocol: TCP }]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $d.valkey.namespace }} } }
+          podSelector:
+            matchExpressions:
+              - { key: app.kubernetes.io/name, operator: In, values: [{{ join ", " $d.valkey.podNames }}] }
+      ports: [{ port: {{ $d.valkey.port }}, protocol: TCP }]
+---
+# 7) api also accepts the Rust ingress (/internal/v1/*, never routed by the gateway)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-api-from-ingress
+  labels: {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- $sel | nindent 6 }}
+      app.kubernetes.io/component: api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- $sel | nindent 14 }}
+              app.kubernetes.io/component: ingress
+      ports: [{ port: {{ .Values.components.api.port }}, protocol: TCP }]
+{{- if not $np.ciliumFqdn.enabled }}
+---
+# 8) Public HTTPS egress (443 only, never private ranges) for toolgate (allowlisted tools in the app)
+#    and worker lanes (optional paid LLM APIs, external MCP servers).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-public-https-egress
+  labels: {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}] }
+      - { key: app.kubernetes.io/component, operator: In, values: [{{ join ", " (prepend $workers "toolgate") }}] }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- toYaml $np.blockedEgressCidrs | nindent 14 }}
+      ports: [{ port: 443, protocol: TCP }]
+{{- else }}
+---
+# 8') With Cilium: public egress only to allowlisted hostnames.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $fn }}-toolgate-fqdn
+  labels: {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: toolgate
+  egress:
+    - toEndpoints:
+        - matchLabels: { k8s:io.kubernetes.pod.namespace: kube-system, k8s-app: kube-dns }
+      toPorts:
+        - ports: [{ port: "53", protocol: ANY }]
+          rules: { dns: [{ matchPattern: "*" }] }
+    {{- if $np.ciliumFqdn.toolgateAllowlist }}
+    - toFQDNs:
+        {{- range $np.ciliumFqdn.toolgateAllowlist }}
+        - matchName: {{ . | quote }}
+        {{- end }}
+      toPorts: [{ ports: [{ port: "443", protocol: TCP }] }]
+    {{- end }}
+{{- if $np.ciliumFqdn.workerAllowlist }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $fn }}-worker-fqdn
+  labels: {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}] }
+      - { key: app.kubernetes.io/component, operator: In, values: [{{ join ", " $workers }}] }
+  egress:
+    - toEndpoints:
+        - matchLabels: { k8s:io.kubernetes.pod.namespace: kube-system, k8s-app: kube-dns }
+      toPorts:
+        - ports: [{ port: "53", protocol: ANY }]
+          rules: { dns: [{ matchPattern: "*" }] }
+    - toFQDNs:
+        {{- range $np.ciliumFqdn.workerAllowlist }}
+        - matchName: {{ . | quote }}
+        {{- end }}
+      toPorts: [{ ports: [{ port: "443", protocol: TCP }] }]
+{{- end }}
+{{- end }}
+{{- end }}

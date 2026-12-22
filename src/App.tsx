@@ -3,6 +3,8 @@ import { HashRouter, NavLink, Route, Routes, useLocation } from 'react-router-do
 import { AnimatePresence, motion } from 'framer-motion';
 import { Bot, Boxes, BookOpen, Cpu, FolderKanban, LayoutDashboard, MessageSquare, PlugZap, ShieldCheck, Workflow, Menu, X } from 'lucide-react';
 import { cx, subscribeToasts } from './components/ui';
+import { AuthGate, ModeBadge, UserMenu } from './components/Backend';
+import { config } from './lib/api/config';
 
 const Home = lazy(() => import('./pages/Home'));
 const Agents = lazy(() => import('./pages/Agents'));
@@ -76,11 +78,17 @@ function Shell() {
       <aside className="hidden lg:flex w-60 shrink-0 flex-col border-r border-ink-800 bg-ink-900/60">
         <div className="px-5 pt-5 pb-3"><Logo /></div>
         <Sidebar />
-        <div className="mt-auto p-4 text-[11px] text-ink-400 leading-relaxed">Phase 1 preview · runs in your browser.<br />Keys stay on this device.</div>
+        <div className="mt-auto space-y-2 p-4 text-[11px] text-ink-400 leading-relaxed">
+          <ModeBadge />
+          {config().mode === 'connected'
+            ? <UserMenu />
+            : <div>Phase 1 preview · runs in your browser.<br />Keys stay on this device.</div>}
+        </div>
       </aside>
       <div className="flex-1 min-w-0 flex flex-col">
         <header className="lg:hidden flex items-center justify-between px-4 h-14 border-b border-ink-800">
           <Logo />
+          <ModeBadge className="ml-auto mr-2" />
           <button aria-label={open ? 'Close menu' : 'Open menu'} className="focus-ring rounded-lg p-2" onClick={() => setOpen(!open)}>{open ? <X className="size-5" /> : <Menu className="size-5" />}</button>
         </header>
         {open && <div className="lg:hidden border-b border-ink-800 bg-ink-900"><Sidebar onNavigate={() => setOpen(false)} /></div>}
@@ -110,9 +118,9 @@ function Shell() {
           </Suspense>
         </main>
       </div>
-      <Toasts />
     </div>
   );
 }
 
-export default function App() { return <HashRouter><Shell /></HashRouter>; }
+/** Toasts sit outside the gate so they also show on the sign-in screen. */
+export default function App() { return <HashRouter><AuthGate><Shell /></AuthGate><Toasts /></HashRouter>; }

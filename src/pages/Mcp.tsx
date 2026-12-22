@@ -5,6 +5,8 @@ import type { MCPServerConn } from '../types';
 import { OWN_MCP_SERVER, uid, useApp } from '../store';
 import { Badge, Button, Card, Empty, Input, Label, Modal, PageHeader, Select, JsonView, toast } from '../components/ui';
 import { CatCopy, CatSectionTitle } from '../components/CatBits';
+import { ServerMcp } from '../components/ServerPanels';
+import { config } from '../lib/api/config';
 
 const statusTone = (s: MCPServerConn['status']) => (s === 'connected' ? 'green' : s === 'error' ? 'red' : s === 'disconnected' ? 'neutral' : 'amber') as 'green' | 'red' | 'neutral' | 'amber';
 
@@ -138,7 +140,7 @@ export default function Mcp() {
           <AnimatePresence>{servers.map((m) => <ServerCard key={m.id} m={m} />)}</AnimatePresence>
         </motion.div>
       )}
-      <OwnServer />
+      {config().mode === 'connected' ? <ServerMcp /> : <OwnServer />}
       <AddServer open={adding} onClose={() => setAdding(false)} />
     </div>
   );

@@ -1,0 +1,72 @@
+# Workload rules for AgentLoom namespaces: images only from Harbor, no :latest, non-root, resources set.
+# CPU limits are deliberately NOT required (CFS throttling on latency paths); memory limits are.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: agentloom-workload-rules
+  annotations:
+    policies.kyverno.io/title: AgentLoom workload rules
+    policies.kyverno.io/severity: medium
+spec:
+  background: true
+  rules:
+    - name: images-from-harbor
+      match: &agentloom
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaceSelector:
+                matchExpressions:
+                  - { key: kubernetes.io/metadata.name, operator: In, values: [agentloom-staging, agentloom-prod] }
+      validate:
+        failureAction: Enforce
+        message: "Images must come from harbor.example.internal."
+        pattern:
+          spec:
+            =(initContainers):
+              - image: "harbor.example.internal/*"
+            containers:
+              - image: "harbor.example.internal/*"
+    - name: no-latest-tag
+      match: *agentloom
+      validate:
+        failureAction: Enforce
+        message: "Use an immutable tag or a digest, never :latest or no tag."
+        foreach:
+          - list: "request.object.spec.[containers, initContainers][]"
+            deny:
+              conditions:
+                any:
+                  - key: "{{ element.image }}"
+                    operator: Equals
+                    value: "*:latest"
+                  - key: "{{ contains(element.image, ':') || contains(element.image, '@') }}"
+                    operator: Equals
+                    value: false
+    - name: run-as-non-root
+      match: *agentloom
+      validate:
+        failureAction: Enforce
+        message: "Pods must run as non-root (runAsNonRoot: true) and not allow privilege escalation."
+        pattern:
+          spec:
+            securityContext:
+              runAsNonRoot: true
+            containers:
+              - securityContext:
+                  allowPrivilegeEscalation: false
+                  =(runAsUser): ">0"
+    - name: resources-required
+      match: *agentloom
+      validate:
+        failureAction: Enforce
+        message: "Every container needs cpu+memory requests and a memory limit."
+        pattern:
+          spec:
+            containers:
+              - resources:
+                  requests:
+                    cpu: "?*"
+                    memory: "?*"
+                  limits:
+                    memory: "?*"

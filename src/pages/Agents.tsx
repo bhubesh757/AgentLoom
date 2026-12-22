@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { Bot, Crown, FileJson, GitBranch, MessageSquarePlus, Plus, Search, ShieldCheck, Wrench } from 'lucide-react';
 import type { AgentRole, AgentSpec } from '../types';
 import { useApp } from '../store';
+import { navWhenSaved } from '../store/remote';
 import { coerceAgentSpec } from '../lib/agentgen';
 import { getProvider } from '../lib/providers';
 import { Badge, Button, Card, Empty, Input, Label, Modal, PageHeader, Textarea, cx, toast } from '../components/ui';
@@ -58,7 +59,7 @@ export default function Agents() {
 
   const create = (role: AgentRole) => {
     const a = newAgent(role === 'super' ? { role: 'super', name: 'New super agent', context: { maxTokens: 16000, strategy: 'summarize', knowledge: [] } } : {});
-    nav(`/agents/${a.id}`);
+    navWhenSaved(nav, 'agents', a.id);
   };
 
   const doImport = () => {
@@ -68,7 +69,7 @@ export default function Agents() {
       upsertAgent(spec);
       toast(`Imported ${spec.name}`);
       setImportOpen(false); setImportText(''); setImportErr('');
-      nav(`/agents/${spec.id}`);
+      navWhenSaved(nav, 'agents', spec.id);
     } catch (e) { setImportErr(e instanceof SyntaxError ? 'That is not valid JSON.' : (e as Error).message); }
   };
 

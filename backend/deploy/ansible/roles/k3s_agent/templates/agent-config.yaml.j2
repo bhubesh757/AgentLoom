@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+server: https://{{ k3s_api_endpoint }}:6443
+token: {{ k3s_token | to_json }}
+node-ip: {{ node_ip }}
+protect-kernel-defaults: true
+node-label:
+  - agentloom.io/pool=general
+kubelet-arg:
+  - max-pods=150
+  - system-reserved=cpu=250m,memory=512Mi
+  - eviction-hard=memory.available<300Mi,nodefs.available<10%

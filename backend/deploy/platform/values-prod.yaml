@@ -1,0 +1,13 @@
+global:
+  env: prod
+  domain: agentloom.example.com
+  harbor: harbor.example.internal
+
+apps:
+  keycloak-config:
+    helmValues: { demoUsers: false }
+  chaos-mesh: { enabled: false }
+  argo-rollouts:
+    values: { controller: { replicas: 2 } }
+  keycloak:
+    values: { replicas: 3 }

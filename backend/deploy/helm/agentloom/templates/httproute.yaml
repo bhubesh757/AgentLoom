@@ -1,0 +1,113 @@
+{{- if .Values.gateway.enabled }}
+{{- $g := .Values.gateway }}
+{{- $fn := include "agentloom.fullname" . }}
+{{- $c := .Values.components }}
+{{- if $c.web.enabled }}
+# app host -> static web (nginx)
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $fn }}-web
+  labels: {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  {{- include "agentloom.parentRef" $g | nindent 2 }}
+  hostnames: [{{ $g.hosts.app | quote }}]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: / } }]
+      filters: [{{ include "agentloom.securityHeaders" . }}]
+      backendRefs: [{ name: {{ $fn }}-web, port: {{ $c.web.port }} }]
+---
+{{- end }}
+# api host -> api (/v1, /healthz). /internal/* and /metrics are deliberately not routed.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $fn }}-api
+  labels: {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  {{- include "agentloom.parentRef" $g | nindent 2 }}
+  hostnames: [{{ $g.hosts.api | quote }}]
+  rules:
+    - matches:
+        - { path: { type: PathPrefix, value: /v1 } }
+        - { path: { type: Exact, value: /healthz } }
+      filters: [{{ include "agentloom.securityHeaders" . }}]
+      backendRefs: [{ name: {{ $fn }}-api, port: {{ $c.api.port }} }]
+      timeouts: { request: {{ $g.requestTimeout }} }
+{{- if $c.ingress.enabled }}
+---
+# api host -> Rust ingress: SSE fan-out (more specific than /v1, so it wins) and webhooks.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $fn }}-ingress-sse
+  labels: {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  {{- include "agentloom.parentRef" $g | nindent 2 }}
+  hostnames: [{{ $g.hosts.api | quote }}]
+  rules:
+    - matches:
+        - { method: GET, path: { type: RegularExpression, value: "^/v1/runs/[0-9a-fA-F-]{36}/events$" } }
+      backendRefs: [{ name: {{ $fn }}-ingress, port: {{ $c.ingress.port }} }]
+      timeouts: { request: "0s" }      # streams stay open; idle limit in the BackendTrafficPolicy
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $fn }}-ingress-hooks
+  labels: {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  {{- include "agentloom.parentRef" $g | nindent 2 }}
+  hostnames: [{{ $g.hosts.api | quote }}]
+  rules:
+    - matches:
+        - { method: POST, path: { type: PathPrefix, value: /hooks/ } }
+      backendRefs: [{ name: {{ $fn }}-ingress, port: {{ $c.ingress.port }} }]
+      timeouts: { request: 15s }
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: {{ $fn }}-ingress-sse
+  labels: {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - { group: gateway.networking.k8s.io, kind: HTTPRoute, name: {{ $fn }}-ingress-sse }
+  timeout:
+    http:
+      connectionIdleTimeout: {{ $g.sseIdleTimeout }}
+      maxConnectionDuration: 0s
+---
+# Edge limit per client IP for webhooks (Envoy global rate limit, backed by Valkey; see deploy/platform).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: {{ $fn }}-ingress-hooks
+  labels: {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - { group: gateway.networking.k8s.io, kind: HTTPRoute, name: {{ $fn }}-ingress-hooks }
+  rateLimit:
+    type: Global
+    global:
+      rules:
+        - clientSelectors:
+            - sourceCIDR: { type: Distinct, value: 0.0.0.0/0 }
+          limit: { requests: {{ $g.hooksRateLimitPerMinute }}, unit: Minute }
+{{- end }}
+{{- if $c.mcp.enabled }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $fn }}-mcp
+  labels: {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  {{- include "agentloom.parentRef" $g | nindent 2 }}
+  hostnames: [{{ $g.hosts.mcp | quote }}]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: /mcp } }]
+      backendRefs: [{ name: {{ $fn }}-mcp, port: {{ $c.mcp.port }} }]
+      timeouts: { request: "0s" }      # streamable HTTP keeps the response open
+{{- end }}
+{{- end }}

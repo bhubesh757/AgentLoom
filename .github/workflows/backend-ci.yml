@@ -1,0 +1,209 @@
+# CI for the backend (paths are relative to backend/ via defaults.run.working-directory).
+name: backend-ci
+
+on:
+  pull_request:
+    paths: ["backend/**", ".github/workflows/**"]
+  push:
+    branches: [main]
+    paths: ["backend/**", ".github/workflows/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: backend
+    shell: bash
+
+env:
+  UV_FROZEN: "1"
+  PYTHON_VERSION: "3.12"
+  KUBECONFORM_VERSION: v0.6.7
+  HELM_VERSION: v3.16.4
+
+jobs:
+  python:
+    name: python (ruff, mypy, pytest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: agentloom_test
+          POSTGRES_USER: agentloom
+          POSTGRES_PASSWORD: change-me
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U agentloom -d agentloom_test"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      AL_ENV: test
+      AL_LLM_DEFAULT_PROVIDER: mock
+      AL_AUTH_MODE: dev
+      AL_JWT_SECRET: change-me-ci-only-jwt-secret-at-least-32-bytes
+      AL_DATABASE_MIGRATION_URL: postgresql+asyncpg://agentloom:change-me@localhost:5432/agentloom_test
+      AL_DATABASE_URL: postgresql+asyncpg://agentloom_app:change-me@localhost:5432/agentloom_test
+      AL_REDIS_URL: redis://localhost:6379/0
+      AL_TOOLGATE_URL: http://localhost:8090
+      AL_TOOLGATE_TOKEN: change-me
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install Python + deps
+        run: |
+          uv python install "$PYTHON_VERSION"
+          uv sync --all-groups
+      - name: Create app role (non-owner, RLS enforced)
+        env: { PGPASSWORD: change-me }
+        run: bash deploy/docker/postgres-init/ci-roles.sh
+      - name: ruff lint
+        run: uv run ruff check --output-format=github .
+      - name: ruff format
+        run: uv run ruff format --check .
+      - name: mypy
+        run: uv run mypy src
+      - name: migrations (upgrade, downgrade -1, upgrade)
+        run: |
+          uv run alembic upgrade head
+          uv run alembic downgrade -1
+          uv run alembic upgrade head
+      - name: pytest + coverage
+        run: |
+          uv run --with pytest-cov pytest -q \
+            --cov=agentloom --cov-report=term-missing --cov-report=xml:coverage.xml \
+            --junitxml=junit.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: python-test-reports
+          path: |
+            backend/coverage.xml
+            backend/junit.xml
+          retention-days: 14
+
+  rust:
+    name: rust ${{ matrix.crate }} (fmt, clippy, test)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [toolgate, ingress]
+    defaults:
+      run:
+        working-directory: backend/services/${{ matrix.crate }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: "rustfmt, clippy" }
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend/services/${{ matrix.crate }}
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --all-features --locked
+
+  helm:
+    name: helm lint + kubeconform + prometheus rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: azure/setup-helm@v4
+        with: { version: "${{ env.HELM_VERSION }}" }
+      - name: Install kubeconform + promtool
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" | tar xz -C "$RUNNER_TEMP/bin" kubeconform
+          curl -fsSL https://github.com/prometheus/prometheus/releases/download/v3.1.0/prometheus-3.1.0.linux-amd64.tar.gz \
+            | tar xz -C "$RUNNER_TEMP" prometheus-3.1.0.linux-amd64/promtool
+          mv "$RUNNER_TEMP/prometheus-3.1.0.linux-amd64/promtool" "$RUNNER_TEMP/bin/"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Observability files in sync with chart
+        run: bash deploy/scripts/sync-observability.sh --check
+      - name: promtool check + unit tests
+        run: |
+          promtool check rules observability/prometheus/rules/*.yaml
+          promtool test rules observability/prometheus/tests/*.yaml
+      - name: helm lint (all envs)
+        working-directory: backend/deploy/helm/agentloom
+        run: |
+          for f in "" values-staging.yaml values-prod.yaml; do
+            helm lint . --strict --kube-version 1.31.0 ${f:+-f $f}
+          done
+      - name: helm template | kubeconform
+        working-directory: backend/deploy/helm/agentloom
+        run: |
+          for f in values-staging.yaml values-prod.yaml; do
+            helm template agentloom . --kube-version 1.31.0 -f "$f" \
+            | kubeconform -strict -summary -kubernetes-version 1.31.0 \
+                -schema-location default \
+                -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+          done
+      - name: kubeconform Argo CD manifests
+        run: |
+          kubeconform -strict -summary \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            deploy/argocd
+
+  opentofu:
+    name: opentofu (fmt, validate)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: opentofu/setup-opentofu@v1
+        with: { tofu_version: 1.8.8, tofu_wrapper: false }
+      - name: fmt
+        run: tofu -chdir=deploy/opentofu fmt -recursive -check -diff
+      - name: validate stacks
+        run: |
+          for s in deploy/opentofu/stacks/*/; do
+            tofu -chdir="$s" init -backend=false -input=false
+            tofu -chdir="$s" validate
+          done
+
+  dockerfiles:
+    name: hadolint + actionlint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: backend/deploy/docker/Dockerfile.python
+          config: backend/.hadolint.yaml
+      - uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: backend/services/toolgate/Dockerfile
+          config: backend/.hadolint.yaml
+      - uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: backend/services/ingress/Dockerfile
+          config: backend/.hadolint.yaml
+      - name: actionlint
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.4/scripts/download-actionlint.bash) 1.7.4 "$RUNNER_TEMP"
+          "$RUNNER_TEMP/actionlint" -color "$GITHUB_WORKSPACE"/.github/workflows/*.yml

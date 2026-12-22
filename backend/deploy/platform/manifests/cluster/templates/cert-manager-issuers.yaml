@@ -1,0 +1,58 @@
+# Let's Encrypt via HTTP-01 on the Envoy Gateway (Gateway API solver). Use staging first: rate limits.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-staging
+spec:
+  acme:
+    server: https://acme-staging-v02.api.letsencrypt.org/directory
+    email: {{ .Values.acmeEmail | quote }}
+    privateKeySecretRef: { name: letsencrypt-staging-account }
+    solvers:
+      # Wildcard certs need DNS-01: RFC2136 (TSIG) dynamic updates on the self-hosted PowerDNS.
+      {{- if .Values.dns01.enabled }}
+      - selector: { dnsZones: [{{ .Values.domain | quote }}] }
+        dns01:
+          rfc2136:
+            nameserver: {{ .Values.dns01.nameserver | quote }}
+            tsigKeyName: cert-manager
+            tsigAlgorithm: HMACSHA256
+            tsigSecretSecretRef: { name: pdns-tsig, key: secret }   # ESO from OpenBao
+      {{- end }}
+      # Anything else (single hosts outside the zone) via HTTP-01 on the gateway.
+      - http01:
+          gatewayHTTPRoute:
+            parentRefs: [{ name: public, namespace: envoy-gateway-system, kind: Gateway, sectionName: http }]
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    email: {{ .Values.acmeEmail | quote }}
+    privateKeySecretRef: { name: letsencrypt-prod-account }
+    solvers:
+      # Wildcard certs need DNS-01: RFC2136 (TSIG) dynamic updates on the self-hosted PowerDNS.
+      {{- if .Values.dns01.enabled }}
+      - selector: { dnsZones: [{{ .Values.domain | quote }}] }
+        dns01:
+          rfc2136:
+            nameserver: {{ .Values.dns01.nameserver | quote }}
+            tsigKeyName: cert-manager
+            tsigAlgorithm: HMACSHA256
+            tsigSecretSecretRef: { name: pdns-tsig, key: secret }   # ESO from OpenBao
+      {{- end }}
+      # Anything else (single hosts outside the zone) via HTTP-01 on the gateway.
+      - http01:
+          gatewayHTTPRoute:
+            parentRefs: [{ name: public, namespace: envoy-gateway-system, kind: Gateway, sectionName: http }]
+---
+# Internal CA for in-cluster TLS (Harbor, OpenBao listeners if enabled later).
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: selfsigned-bootstrap
+spec:
+  selfSigned: {}

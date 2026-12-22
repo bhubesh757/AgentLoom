@@ -1,0 +1,19 @@
+{{- if .Values.metallb.enabled }}
+# Bare metal / Proxmox only (L2). The Envoy Gateway LoadBalancer Service takes the first free address.
+apiVersion: metallb.io/v1beta1
+kind: IPAddressPool
+metadata:
+  name: public
+  namespace: metallb-system
+spec:
+  addresses: {{ toJson .Values.metallb.addresses }}   # = gateway_vip in Ansible
+  autoAssign: true
+---
+apiVersion: metallb.io/v1beta1
+kind: L2Advertisement
+metadata:
+  name: public
+  namespace: metallb-system
+spec:
+  ipAddressPools: [public]
+{{- end }}

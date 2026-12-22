@@ -129,6 +129,9 @@ export interface Flow {
   edges: FlowEdge[];
   createdAt: string;
   updatedAt: string;
+  /** Backend mode only: server publish state and version. */
+  status?: 'draft' | 'published';
+  version?: number;
 }
 
 export interface RunStep {
@@ -140,6 +143,8 @@ export interface RunStep {
   output: unknown;
   ms: number;
   note?: string;
+  /** Backend mode only: server step order. */
+  seq?: number;
 }
 export interface FlowRun { id: string; flowId: string; startedAt: string; status: 'ok' | 'error' | 'blocked'; steps: RunStep[]; output: unknown; }
 

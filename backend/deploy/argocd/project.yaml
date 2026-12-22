@@ -1,0 +1,54 @@
+# Argo CD AppProject: limits what AgentLoom apps may deploy and where.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: agentloom
+  namespace: argocd
+  finalizers: [resources-finalizer.argocd.argoproj.io]
+spec:
+  description: AgentLoom app (web, api, ingress, worker lanes, mcp, toolgate) on self-hosted k3s
+  sourceRepos:
+    - https://github.com/bhubesh757/AgentLoom.git
+  destinations:
+    - { server: https://kubernetes.default.svc, namespace: agentloom-staging }
+    - { server: https://kubernetes.default.svc, namespace: agentloom-prod }
+  # Namespaced kinds only; namespaces come from deploy/platform (labels for Pod Security + gateway access).
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - { group: "", kind: ConfigMap }
+    - { group: "", kind: Service }
+    - { group: "", kind: ServiceAccount }
+    - { group: apps, kind: Deployment }
+    - { group: batch, kind: Job }
+    - { group: autoscaling, kind: HorizontalPodAutoscaler }
+    - { group: policy, kind: PodDisruptionBudget }
+    - { group: networking.k8s.io, kind: Ingress }
+    - { group: gateway.networking.k8s.io, kind: HTTPRoute }
+    - { group: gateway.envoyproxy.io, kind: BackendTrafficPolicy }
+    - { group: networking.k8s.io, kind: NetworkPolicy }
+    - { group: cilium.io, kind: CiliumNetworkPolicy }
+    - { group: external-secrets.io, kind: ExternalSecret }
+    - { group: keda.sh, kind: ScaledObject }
+    - { group: keda.sh, kind: TriggerAuthentication }
+    - { group: argoproj.io, kind: Rollout }
+    - { group: argoproj.io, kind: AnalysisTemplate }
+    - { group: monitoring.coreos.com, kind: ServiceMonitor }
+    - { group: monitoring.coreos.com, kind: PrometheusRule }
+  namespaceResourceBlacklist:
+    - { group: "", kind: Secret }        # secrets only via ExternalSecrets
+    - { group: rbac.authorization.k8s.io, kind: Role }
+    - { group: rbac.authorization.k8s.io, kind: RoleBinding }
+  roles:
+    - name: deployer
+      description: CI may sync staging only
+      policies:
+        - p, proj:agentloom:deployer, applications, sync, agentloom/agentloom-staging, allow
+        - p, proj:agentloom:deployer, applications, get, agentloom/*, allow
+  syncWindows:
+    # Prod syncs blocked on weekends (IST) except manual overrides by admins.
+    - kind: deny
+      schedule: "30 18 * * 5"     # Fri 18:30 UTC = Sat 00:00 IST
+      duration: 48h
+      applications: [agentloom-prod]
+      manualSync: true
+      timeZone: UTC

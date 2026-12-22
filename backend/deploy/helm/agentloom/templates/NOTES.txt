@@ -1,0 +1,14 @@
+AgentLoom {{ .Chart.AppVersion }} deployed to {{ .Release.Namespace }} (env={{ .Values.global.env }}).
+
+{{- if .Values.gateway.enabled }}
+Web:  https://{{ .Values.gateway.hosts.app }}/
+API:  https://{{ .Values.gateway.hosts.api }}/v1   (health: /healthz; SSE + /hooks served by the Rust ingress)
+MCP:  https://{{ .Values.gateway.hosts.mcp }}/mcp
+{{- end }}
+Images:
+{{- range $k := list "python" "toolgate" "ingress" "web" }}
+  {{ $k }}: {{ include "agentloom.image" (dict "root" $ "kind" $k) }}
+{{- end }}
+
+Check rollout:  kubectl -n {{ .Release.Namespace }} get deploy,pods,scaledobjects -l app.kubernetes.io/instance={{ .Release.Name }}
+Migration logs: kubectl -n {{ .Release.Namespace }} logs job/{{ include "agentloom.fullname" . }}-migrate-{{ .Release.Revision }}

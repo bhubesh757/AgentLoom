@@ -1,0 +1,22 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-100"
+spec:
+  description: Cluster add-ons for AgentLoom (operators, data services, observability)
+  sourceRepos:
+    - {{ .Values.global.repoURL | quote }}
+    {{- range $name, $a := .Values.apps }}
+    {{- if and $a.enabled $a.chart }}
+    - {{ $a.repoURL | quote }}
+    {{- end }}
+    {{- end }}
+  destinations:
+    - { server: https://kubernetes.default.svc, namespace: "*" }
+  clusterResourceWhitelist:
+    - { group: "*", kind: "*" }
+  orphanedResources:
+    warn: true

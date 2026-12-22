@@ -1,0 +1,11 @@
+common_packages:
+  - curl
+  - ca-certificates
+  - chrony
+  - nftables
+  - open-iscsi        # Longhorn
+  - nfs-common        # Longhorn RWX
+  - cryptsetup        # Longhorn encrypted volumes
+  - jq
+  - unattended-upgrades
+common_timezone: Etc/UTC

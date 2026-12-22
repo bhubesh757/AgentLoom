@@ -1,0 +1,5 @@
+apiVersion: v2
+name: platform-data
+description: Data services for AgentLoom - CloudNativePG clusters (agentloom, langfuse, glitchtip, harbor), PgBouncer, PITR backups to off-site MinIO, and the ExternalSecrets every platform component reads from OpenBao
+type: application
+version: 0.1.0

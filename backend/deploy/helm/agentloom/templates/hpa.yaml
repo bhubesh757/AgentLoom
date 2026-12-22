@@ -1,0 +1,36 @@
+{{- range $name, $c := (include "agentloom.components" . | fromYaml) }}
+{{- if $c.hpa.enabled }}
+{{- $ctx := dict "root" $ "name" $name "c" $c }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "agentloom.componentName" $ctx }}
+  labels:
+    {{- include "agentloom.componentLabels" $ctx | nindent 4 }}
+spec:
+  scaleTargetRef:
+    {{- if and (eq $name "api") $.Values.rollouts.enabled }}
+    apiVersion: argoproj.io/v1alpha1
+    kind: Rollout
+    {{- else }}
+    apiVersion: apps/v1
+    kind: Deployment
+    {{- end }}
+    name: {{ include "agentloom.componentName" $ctx }}
+  minReplicas: {{ $c.hpa.minReplicas }}
+  maxReplicas: {{ $c.hpa.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: {{ $c.hpa.cpu }} }
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies: [{ type: Percent, value: 100, periodSeconds: 30 }]
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies: [{ type: Percent, value: 20, periodSeconds: 60 }]
+{{- end }}
+{{- end }}

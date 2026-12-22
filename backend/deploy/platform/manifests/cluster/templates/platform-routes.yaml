@@ -1,0 +1,67 @@
+# Public routes for platform UIs. Keycloak: only the realm endpoints are public; the admin console
+# (/admin) is reached with kubectl port-forward. OpenBao, MinIO console, Longhorn UI: port-forward only.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: keycloak, namespace: keycloak }
+spec:
+  parentRefs: [{ name: public, namespace: envoy-gateway-system, sectionName: https }]
+  hostnames: ["auth.{{ .Values.domain }}"]
+  rules:
+    - matches:
+        - { path: { type: PathPrefix, value: /realms/ } }
+        - { path: { type: PathPrefix, value: /resources/ } }
+      backendRefs: [{ name: keycloak-keycloakx-http, port: 80 }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: grafana, namespace: monitoring }
+spec:
+  parentRefs: [{ name: public, namespace: envoy-gateway-system, sectionName: https }]
+  hostnames: ["grafana.{{ .Values.domain }}"]
+  rules:
+    - backendRefs: [{ name: kube-prometheus-stack-grafana, port: 80 }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: argocd, namespace: argocd }
+spec:
+  parentRefs: [{ name: public, namespace: envoy-gateway-system, sectionName: https }]
+  hostnames: ["argocd.{{ .Values.domain }}"]
+  rules:
+    - backendRefs: [{ name: argo-cd-argocd-server, port: 80 }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: harbor, namespace: harbor }
+spec:
+  parentRefs: [{ name: public, namespace: envoy-gateway-system, sectionName: https }]
+  hostnames: ["harbor.{{ .Values.domain }}"]
+  rules:
+    - backendRefs: [{ name: harbor, port: 80 }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: langfuse, namespace: observability }
+spec:
+  parentRefs: [{ name: public, namespace: envoy-gateway-system, sectionName: https }]
+  hostnames: ["langfuse.{{ .Values.domain }}"]
+  rules:
+    - backendRefs: [{ name: langfuse-web, port: 3000 }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: glitchtip, namespace: observability }
+spec:
+  parentRefs: [{ name: public, namespace: envoy-gateway-system, sectionName: https }]
+  hostnames: ["errors.{{ .Values.domain }}"]
+  rules:
+    - backendRefs: [{ name: glitchtip-web, port: 80 }]
+---
+# Harbor uploads are large; WAF body limit and request timeout are relaxed for this route only.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata: { name: harbor-uploads, namespace: harbor }
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: HTTPRoute, name: harbor }]
+  timeout:
+    http: { requestTimeout: 900s }

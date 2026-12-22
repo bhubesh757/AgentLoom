@@ -1,0 +1,21 @@
+{{- range $name, $c := (include "agentloom.components" . | fromYaml) }}
+{{- if $c.service.enabled }}
+{{- $ctx := dict "root" $ "name" $name "c" $c }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "agentloom.componentName" $ctx }}
+  labels:
+    {{- include "agentloom.componentLabels" $ctx | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "agentloom.componentSelector" $ctx | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $c.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}
+{{- end }}

@@ -1,0 +1,84 @@
+{{- if .Values.migrations.enabled }}
+{{- $fn := include "agentloom.fullname" . }}
+{{- $m := .Values.migrations }}
+{{- $img := .Values.image.python }}
+{{- $ctx := dict "root" $ "name" "migrate" }}
+{{- if .Values.externalSecrets.enabled }}
+# Hook-scoped ExternalSecret so the migration can run before the release's own resources exist
+# (pre-install). before-hook-creation keeps it between releases; ESO owns the Secret it makes.
+apiVersion: {{ .Values.externalSecrets.apiVersion }}
+kind: ExternalSecret
+metadata:
+  name: {{ $fn }}-migrate
+  labels:
+    {{- include "agentloom.componentLabels" $ctx | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  refreshInterval: {{ .Values.externalSecrets.refreshInterval }}
+  secretStoreRef:
+    kind: {{ .Values.externalSecrets.secretStoreRef.kind }}
+    name: {{ .Values.externalSecrets.secretStoreRef.name }}
+  target:
+    name: {{ $fn }}-migrate
+    creationPolicy: Owner
+  data:
+    - secretKey: AL_DATABASE_MIGRATION_URL
+      remoteRef: { key: {{ .Values.externalSecrets.remoteKey }}, property: database_migration_url }
+    - secretKey: AL_DATABASE_URL
+      remoteRef: { key: {{ .Values.externalSecrets.remoteKey }}, property: database_url }
+    - secretKey: AL_APP_DB_PASSWORD
+      remoteRef: { key: {{ .Values.externalSecrets.remoteKey }}, property: app_db_password }
+---
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # Revision in the name: one Job per upgrade, old ones expire via TTL.
+  name: {{ $fn }}-migrate-{{ .Release.Revision }}
+  labels:
+    {{- include "agentloom.componentLabels" $ctx | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: {{ $m.backoffLimit }}
+  activeDeadlineSeconds: {{ $m.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: {{ $m.ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      labels:
+        {{- include "agentloom.componentSelector" $ctx | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: migrate
+          image: {{ include "agentloom.image" (dict "root" $ "kind" "python") | quote }}
+          imagePullPolicy: {{ $img.pullPolicy }}
+          command:
+            {{- toYaml $m.command | nindent 12 }}
+          env:
+            - { name: AL_ENV, value: {{ .Values.global.env | quote }} }
+          envFrom:
+            - secretRef:
+                name: {{ if .Values.externalSecrets.enabled }}{{ $fn }}-migrate{{ else }}{{ include "agentloom.envSecretName" . }}{{ end }}
+          resources:
+            {{- toYaml $m.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
+{{- end }}

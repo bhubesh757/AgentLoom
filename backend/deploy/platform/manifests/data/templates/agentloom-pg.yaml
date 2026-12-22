@@ -1,0 +1,105 @@
+{{- $a := .Values.agentloom }}
+# CloudNativePG: Postgres 16 + pgvector, 3 instances spread over nodes, sync replication, PITR to off-site MinIO.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: agentloom-pg
+  namespace: agentloom-data
+spec:
+  instances: {{ $a.instances }}
+  imageName: {{ .Values.postgresImage }}
+  primaryUpdateStrategy: unsupervised
+  primaryUpdateMethod: switchover
+  enableSuperuserAccess: false
+  postgresql:
+    parameters:
+      {{- toYaml $a.parameters | nindent 6 }}
+    synchronous:
+      {{- toYaml $a.synchronous | nindent 6 }}
+  bootstrap:
+    initdb:
+      database: agentloom
+      owner: agentloom_owner
+      secret: { name: agentloom-pg-owner }
+      dataChecksums: true
+      postInitApplicationSQL:
+        - CREATE EXTENSION IF NOT EXISTS vector;
+        - CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+  managed:
+    roles:
+      # Alembic runs as the owner; it creates the non-owner app role agentloom_app (RLS), so it needs CREATEROLE.
+      - name: agentloom_owner
+        ensure: present
+        login: true
+        createrole: true
+        passwordSecret: { name: agentloom-pg-owner }
+  storage: { storageClass: {{ .Values.storageClass }}, size: {{ $a.storage }} }
+  walStorage: { storageClass: {{ .Values.storageClass }}, size: {{ $a.walStorage }} }
+  resources:
+    {{- toYaml $a.resources | nindent 4 }}
+  affinity:
+    enablePodAntiAffinity: true
+    podAntiAffinityType: required
+    topologyKey: kubernetes.io/hostname
+  monitoring:
+    enablePodMonitor: true
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters: { barmanObjectName: agentloom-pg-offsite }
+---
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: agentloom-pg-offsite
+  namespace: agentloom-data
+spec:
+  retentionPolicy: {{ $a.backup.retention | quote }}
+  configuration:
+    destinationPath: s3://agentloom-{{ .Values.env }}-pg-backups/agentloom-pg
+    endpointURL: {{ .Values.offsiteS3 }}
+    s3Credentials:
+      accessKeyId: { name: pg-backups-s3, key: access-key }
+      secretAccessKey: { name: pg-backups-s3, key: secret-key }
+    wal: { compression: gzip, maxParallel: 4 }
+    data: { compression: gzip, jobs: 2 }
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: agentloom-pg-daily
+  namespace: agentloom-data
+spec:
+  schedule: {{ $a.backup.schedule | quote }}
+  backupOwnerReference: self
+  immediate: true
+  cluster: { name: agentloom-pg }
+  method: plugin
+  pluginConfiguration: { name: barman-cloud.cloudnative-pg.io }
+---
+# PgBouncer in transaction mode: the app's AL_DATABASE_URL points here (agentloom-pg-pooler-rw:5432).
+apiVersion: postgresql.cnpg.io/v1
+kind: Pooler
+metadata:
+  name: agentloom-pg-pooler-rw
+  namespace: agentloom-data
+spec:
+  cluster: { name: agentloom-pg }
+  instances: {{ $a.pooler.instances }}
+  type: rw
+  pgbouncer:
+    poolMode: {{ $a.pooler.poolMode }}
+    parameters:
+      {{- toYaml $a.pooler.parameters | nindent 6 }}
+  monitoring:
+    enablePodMonitor: true
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: pgbouncer }
+    spec:
+      containers: []
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector: { matchLabels: { cnpg.io/poolerName: agentloom-pg-pooler-rw } }

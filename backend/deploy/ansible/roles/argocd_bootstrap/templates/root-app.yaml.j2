@@ -1,0 +1,20 @@
+# {{ ansible_managed }}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: platform-root
+  namespace: argocd
+  finalizers: [resources-finalizer.argocd.argoproj.io]
+spec:
+  project: default
+  source:
+    repoURL: {{ platform_repo_url }}
+    targetRevision: {{ platform_repo_revision }}
+    path: {{ platform_repo_path }}
+    helm:
+      valueFiles: [values-{{ agentloom_env }}.yaml]
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated: { prune: false, selfHeal: true }

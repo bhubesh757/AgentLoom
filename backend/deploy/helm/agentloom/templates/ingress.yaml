@@ -1,0 +1,64 @@
+{{- if .Values.ingress.enabled }}
+{{- /* Legacy path (dev clusters with ingress-nginx). Production uses httproute.yaml (Envoy Gateway). */}}
+{{- $fn := include "agentloom.fullname" . }}
+{{- $c := .Values.components }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fn }}
+  labels:
+    {{- include "agentloom.labels" . | nindent 4 }}
+  annotations:
+    cert-manager.io/cluster-issuer: {{ .Values.ingress.clusterIssuer | quote }}
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    {{- range $k, $v := .Values.ingress.annotations }}
+    {{- if $v }}
+    {{ $k }}: {{ $v | quote }}
+    {{- end }}
+    {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  tls:
+    - secretName: {{ .Values.ingress.tlsSecretName }}
+      hosts:
+        - {{ .Values.ingress.hosts.api | quote }}
+        - {{ .Values.ingress.hosts.app | quote }}
+        {{- if $c.mcp.enabled }}
+        - {{ .Values.ingress.hosts.mcp | quote }}
+        {{- end }}
+  rules:
+    - host: {{ .Values.ingress.hosts.api | quote }}
+      http:
+        paths:
+          {{- if $c.ingress.enabled }}
+          - path: /v1/runs/[0-9a-fA-F-]+/events
+            pathType: ImplementationSpecific
+            backend: { service: { name: {{ $fn }}-ingress, port: { name: http } } }
+          - path: /hooks
+            pathType: Prefix
+            backend: { service: { name: {{ $fn }}-ingress, port: { name: http } } }
+          {{- end }}
+          - path: /v1
+            pathType: Prefix
+            backend: { service: { name: {{ $fn }}-api, port: { name: http } } }
+          - path: /healthz
+            pathType: Exact
+            backend: { service: { name: {{ $fn }}-api, port: { name: http } } }
+    {{- if $c.web.enabled }}
+    - host: {{ .Values.ingress.hosts.app | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: {{ $fn }}-web, port: { name: http } } }
+    {{- end }}
+    {{- if $c.mcp.enabled }}
+    - host: {{ .Values.ingress.hosts.mcp | quote }}
+      http:
+        paths:
+          - path: /mcp
+            pathType: Prefix
+            backend: { service: { name: {{ $fn }}-mcp, port: { name: http } } }
+    {{- end }}
+{{- end }}

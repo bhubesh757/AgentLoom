@@ -1,0 +1,31 @@
+- name: Install the pinned k3s binary
+  ansible.builtin.include_tasks: ../../k3s_server/tasks/install.yml
+
+- name: Create k3s config dir
+  ansible.builtin.file:
+    path: /etc/rancher/k3s
+    state: directory
+    mode: "0700"
+
+- name: Agent config
+  ansible.builtin.template:
+    src: agent-config.yaml.j2
+    dest: /etc/rancher/k3s/config.yaml
+    mode: "0600"
+  notify: Restart k3s-agent
+
+- name: Install systemd unit
+  ansible.builtin.template:
+    src: ../../k3s_server/templates/k3s.service.j2
+    dest: /etc/systemd/system/k3s-agent.service
+    mode: "0644"
+  vars:
+    k3s_mode: agent
+  notify: Restart k3s-agent
+
+- name: Start k3s agent
+  ansible.builtin.systemd_service:
+    name: k3s-agent
+    enabled: true
+    state: started
+    daemon_reload: true

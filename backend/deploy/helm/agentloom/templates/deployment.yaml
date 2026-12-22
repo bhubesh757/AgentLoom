@@ -1,0 +1,25 @@
+{{- range $name, $c := (include "agentloom.components" . | fromYaml) }}
+{{- if not (and (eq $name "api") $.Values.rollouts.enabled) }}
+{{- $ctx := dict "root" $ "name" $name "c" $c }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "agentloom.componentName" $ctx }}
+  labels:
+    {{- include "agentloom.componentLabels" $ctx | nindent 4 }}
+spec:
+  {{- if not (or $c.hpa.enabled (and $c.keda $c.keda.enabled)) }}
+  replicas: {{ $c.replicas }}
+  {{- end }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 25%, maxUnavailable: 0 }
+  selector:
+    matchLabels:
+      {{- include "agentloom.componentSelector" $ctx | nindent 6 }}
+  template:
+    {{- include "agentloom.podTemplate" $ctx | nindent 4 }}
+{{- end }}
+{{- end }}

@@ -6,6 +6,8 @@ import { TOOLS, TOOL_CATEGORIES, runTool } from '../lib/tools';
 import { getSecret } from '../store';
 import { Badge, Button, Empty, Input, JsonView, Label, Modal, PageHeader, Textarea, riskTone, cx } from '../components/ui';
 import { CatChip } from '../components/CatBits';
+import { ServerTools } from '../components/ServerPanels';
+import { config } from '../lib/api/config';
 
 const catLabel = (id: string) => TOOL_CATEGORIES.find((c) => c.id === id)?.label ?? id;
 
@@ -97,6 +99,7 @@ export default function Tools() {
       <PageHeader eyebrow="Catalog" title={`${TOOLS.length} tools`}
         subtitle="Every tool an agent can call. Local tools run in your browser; simulated tools return realistic data until the backend ships. Open one to read its schema and run it." />
 
+      {config().mode === 'connected' && <ServerTools />}
       <div className="space-y-4 mb-6">
         <div className="relative">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-ink-400" aria-hidden />

@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, Navigate, useParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { addEdge, Background, BackgroundVariant, Controls, MiniMap, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useReactFlow } from '@xyflow/react';
 import type { Connection, Edge } from '@xyflow/react';
 import { ArrowLeft, CheckCircle2, CircleAlert, Download, Play, Save, Workflow } from 'lucide-react';
 import type { Flow, FlowEdge, FlowNode, FlowNodeType } from '../types';
 import { uid, useApp } from '../store';
+import { resolveAlias } from '../store/remote';
 import { validateFlow } from '../lib/engine';
 import { TEMPLATES } from '../content/templates';
 import { Button, cx, toast } from '../components/ui';
@@ -198,9 +199,13 @@ function Editor({ flow }: { flow: Flow }) {
 export default function FlowEditor() {
   const { id } = useParams();
   const flow = useApp((s) => s.flows.find((f) => f.id === id));
+  const alias = resolveAlias(id);
+  const moved = !flow && !!alias && alias !== id;
   // Snapshot the flow once per id so store writes from autosave don't reset the canvas.
   const [snap, setSnap] = useState<{ id?: string; flow?: Flow }>({ id, flow });
   if (snap.id !== id || (!snap.flow && flow)) setSnap({ id, flow });
+  // Backend mode: the temp id of a new flow was swapped for its server id.
+  if (moved) return <Navigate to={`/flows/${alias}`} replace />;
   if (!snap.flow) {
     return (
       <div data-testid="page-floweditor" className="grid h-full place-items-center p-6">

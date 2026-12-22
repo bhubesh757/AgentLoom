@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { ArrowLeft, Check, Copy, CopyPlus, Crown, Pencil, Save, SearchX, Trash2 } from 'lucide-react';
 import type { AgentRole, AgentSpec, ProviderId } from '../types';
 import { uid, useApp } from '../store';
+import { navWhenSaved, resolveAlias } from '../store/remote';
 import { PROVIDERS, getProvider } from '../lib/providers';
 import { buildAgentMessages } from '../lib/engine';
 import { coerceAgentSpec } from '../lib/agentgen';
@@ -17,6 +18,9 @@ type Side = 'json' | 'context' | 'test';
 export default function AgentEditor() {
   const { id = '' } = useParams();
   const agent = useApp((s) => s.agents.find((a) => a.id === id));
+  // Backend mode: a new agent's temp id is swapped for its server id after the first save.
+  const alias = resolveAlias(id);
+  if (!agent && alias && alias !== id) return <Navigate to={`/agents/${alias}`} replace />;
   if (!agent) {
     return (
       <div data-testid="page-agenteditor">
@@ -45,7 +49,7 @@ function Editor({ initial }: { initial: AgentSpec }) {
   const save = () => { upsertAgent(draft); toast(`Saved ${draft.name}`); };
   const duplicate = () => {
     const copy: AgentSpec = { ...draft, id: uid('agent'), name: `${draft.name} (copy)`, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
-    upsertAgent(copy); toast('Duplicated'); nav(`/agents/${copy.id}`);
+    upsertAgent(copy); toast('Duplicated'); navWhenSaved(nav, 'agents', copy.id);
   };
   const remove = () => { deleteAgent(initial.id); toast(`Deleted ${initial.name}`); nav('/agents'); };
 

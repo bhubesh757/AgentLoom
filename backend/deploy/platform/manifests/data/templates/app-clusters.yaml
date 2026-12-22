@@ -1,0 +1,50 @@
+{{- range $name, $c := .Values.appClusters }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ $name }}
+  namespace: {{ $c.namespace }}
+spec:
+  instances: {{ $c.instances }}
+  imageName: {{ $.Values.postgresImage }}
+  enableSuperuserAccess: false
+  bootstrap:
+    initdb:
+      database: {{ $c.database }}
+      owner: {{ $c.owner }}       # CNPG generates the password into Secret {{ $name }}-app
+  storage: { storageClass: {{ $.Values.storageClass }}, size: {{ $c.storage }} }
+  affinity: { enablePodAntiAffinity: true, topologyKey: kubernetes.io/hostname }
+  monitoring: { enablePodMonitor: true }
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters: { barmanObjectName: {{ $name }}-offsite }
+---
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: {{ $name }}-offsite
+  namespace: {{ $c.namespace }}
+spec:
+  retentionPolicy: "14d"
+  configuration:
+    destinationPath: s3://agentloom-{{ $.Values.env }}-pg-backups/{{ $name }}
+    endpointURL: {{ $.Values.offsiteS3 }}
+    s3Credentials:
+      accessKeyId: { name: {{ $name }}-backups-s3, key: access-key }
+      secretAccessKey: { name: {{ $name }}-backups-s3, key: secret-key }
+    wal: { compression: gzip }
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: {{ $name }}-daily
+  namespace: {{ $c.namespace }}
+spec:
+  schedule: "0 0 21 * * *"
+  backupOwnerReference: self
+  cluster: { name: {{ $name }} }
+  method: plugin
+  pluginConfiguration: { name: barman-cloud.cloudnative-pg.io }
+{{- end }}

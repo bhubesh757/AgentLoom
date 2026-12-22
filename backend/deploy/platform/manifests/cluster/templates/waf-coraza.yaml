@@ -1,0 +1,32 @@
+{{- if .Values.waf.enabled }}
+# Coraza WAF (OWASP Core Rule Set) as a Wasm filter on the public Gateway.
+# Image mirrored into Harbor from ghcr.io/corazawaf/coraza-proxy-wasm (Apache-2.0).
+# Start in DetectionOnly on staging, review the Loki "coraza" logs, then switch prod to On.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: coraza-waf
+  namespace: envoy-gateway-system
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: Gateway, name: public }]
+  wasm:
+    - name: coraza
+      code:
+        type: Image
+        image:
+          url: {{ .Values.waf.image | quote }}   # pin-check
+      failOpen: false
+      config:
+        directives_map:
+          default:
+            - Include @demo-conf
+            - Include @crs-setup-conf
+            - SecRuleEngine {{ .Values.waf.engine }}
+            - SecRequestBodyAccess On
+            - SecRequestBodyLimit 262144
+            - SecResponseBodyAccess Off
+            - Include @owasp_crs/*.conf
+            # SSE and webhook bodies are JSON; keep paranoia level 1 to avoid false positives on prompts
+            - SecAction "id:900000,phase:1,pass,nolog,setvar:tx.blocking_paranoia_level=1"
+        default_directives: default
+{{- end }}

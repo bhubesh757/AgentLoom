@@ -4,6 +4,7 @@ import { motion } from 'framer-motion';
 import { ArrowRight, LayoutTemplate, Plus, Trash2, Workflow } from 'lucide-react';
 import type { Flow, FlowNodeType } from '../types';
 import { uid, useApp } from '../store';
+import { navWhenSaved } from '../store/remote';
 import { TEMPLATES } from '../content/templates';
 import { Badge, Button, Card, Empty, Modal, PageHeader, Stagger, itemVariants, toast } from '../components/ui';
 import { NODE_META, NODE_ORDER } from '../components/FlowNodes';
@@ -40,7 +41,7 @@ export default function Flows() {
   const [toDelete, setToDelete] = useState<Flow | null>(null);
   const sorted = [...flows].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
-  const create = () => { const f = newFlow(); nav(`/flows/${f.id}`); };
+  const create = () => { const f = newFlow(); navWhenSaved(nav, 'flows', f.id); };
   const applyTemplate = (tid: string) => {
     const t = TEMPLATES.find((x) => x.id === tid); if (!t) return;
     let added = 0;
@@ -49,7 +50,7 @@ export default function Flows() {
     const f = { ...structuredClone(t.flow), id: uid('flow'), name: `${t.flow.name} (copy)`, createdAt: ts, updatedAt: ts, templateId: t.id } as Flow;
     upsertFlow(f);
     toast(added ? `Created from template, added ${added} agent${added > 1 ? 's' : ''}` : 'Created from template');
-    nav(`/flows/${f.id}`);
+    navWhenSaved(nav, 'flows', f.id);
   };
 
   return (

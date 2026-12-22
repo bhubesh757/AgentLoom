@@ -1,0 +1,6 @@
+apiVersion: v2
+name: agentloom-platform
+description: App-of-apps for the AgentLoom k3s platform (all open source). Renders one Argo CD Application per component.
+type: application
+version: 0.1.0
+appVersion: "2026.12"

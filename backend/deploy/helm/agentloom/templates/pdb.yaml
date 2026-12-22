@@ -1,0 +1,18 @@
+{{- range $name, $c := (include "agentloom.components" . | fromYaml) }}
+{{- if $c.pdb.enabled }}
+{{- $ctx := dict "root" $ "name" $name "c" $c }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "agentloom.componentName" $ctx }}
+  labels:
+    {{- include "agentloom.componentLabels" $ctx | nindent 4 }}
+spec:
+  minAvailable: {{ $c.pdb.minAvailable }}
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "agentloom.componentSelector" $ctx | nindent 6 }}
+{{- end }}
+{{- end }}

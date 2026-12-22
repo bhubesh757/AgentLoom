@@ -1,0 +1,5 @@
+apiVersion: v2
+name: platform-cluster
+description: Cluster-wide config for the AgentLoom platform (issuers, gateway, WAF, MetalLB pool, storage classes, secret store, platform routes)
+type: application
+version: 0.1.0

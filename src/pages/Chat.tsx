@@ -3,6 +3,8 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowUp, Bot, Crown, MessageSquare, Sparkles, Trash2 } from 'lucide-react';
 import type { AgentSpec, ChatMessage, FlowRun, RunStep } from '../types';
 import { useApp, type ChatMsg } from '../store';
+import { getApi } from '../lib/api';
+import { friendlyMessage } from '../lib/api/errors';
 import { AGENT_JSON_INSTRUCTIONS, coerceAgentSpec, generateAgentSpec, nameFrom, parseCommand } from '../lib/agentgen';
 import { complete, getProvider } from '../lib/providers';
 import { runAgent, runFlow, type EngineDeps } from '../lib/engine';
@@ -83,6 +85,17 @@ export default function Chat() {
     const p = getProvider(settings.defaultProvider);
     const live = p && p.id !== 'mock' && (!p.keyName || !!secrets[p.keyName]);
     const withDefaults = (a: AgentSpec): AgentSpec => ({ ...a, role, provider: settings.defaultProvider, model: settings.defaultModel });
+    const api = getApi();
+    if (api) {
+      // Backend mode: the server's LLM drafts the agent (POST /v1/agents/generate); it is saved like any other agent.
+      try {
+        const d = await api.generateAgent(description, role);
+        const spec = coerceAgentSpec({ ...d, id: undefined }, description);
+        return { spec: { ...spec, role, tools: d.tools ?? spec.tools, ...(d.provider ? { provider: d.provider as AgentSpec['provider'] } : {}), ...(d.model ? { model: d.model } : {}) }, via: 'the AgentLoom server' };
+      } catch (e) {
+        return { spec: withDefaults(generateAgentSpec(description, { role })), via: `the offline generator, because the server could not draft it: ${friendlyMessage(e)}` };
+      }
+    }
     if (live) {
       try {
         const msgs: ChatMessage[] = [

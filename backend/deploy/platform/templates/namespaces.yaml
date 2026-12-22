@@ -1,0 +1,14 @@
+{{- /* Namespaces with the labels the platform relies on: Pod Security level, which namespaces may
+      attach routes to the public Gateway, and where chaos experiments may run. */}}
+{{- range $ns, $labels := .Values.namespaces }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ tpl $ns $ }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-50"
+    argocd.argoproj.io/sync-options: Delete=false
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+{{- end }}

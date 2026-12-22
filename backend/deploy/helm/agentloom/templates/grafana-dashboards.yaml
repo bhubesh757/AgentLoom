@@ -1,0 +1,19 @@
+{{- if .Values.monitoring.grafanaDashboards.enabled }}
+{{- range $path, $_ := .Files.Glob "files/dashboards/*.json" }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "agentloom.fullname" $ }}-dash-{{ base $path | trimSuffix ".json" }}
+  labels:
+    {{- include "agentloom.labels" $ | nindent 4 }}
+    {{- with $.Values.monitoring.grafanaDashboards.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  annotations:
+    grafana_folder: AgentLoom
+data:
+  {{ base $path }}: |-
+    {{- $.Files.Get $path | nindent 4 }}
+{{- end }}
+{{- end }}

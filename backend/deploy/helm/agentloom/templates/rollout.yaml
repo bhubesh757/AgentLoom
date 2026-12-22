@@ -1,0 +1,57 @@
+{{- if and .Values.rollouts.enabled .Values.components.api.enabled }}
+{{- $c := .Values.components.api }}
+{{- $ctx := dict "root" $ "name" "api" "c" $c }}
+{{- $r := .Values.rollouts }}
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: {{ include "agentloom.componentName" $ctx }}
+  labels:
+    {{- include "agentloom.componentLabels" $ctx | nindent 4 }}
+spec:
+  {{- if not $c.hpa.enabled }}
+  replicas: {{ $c.replicas }}
+  {{- end }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "agentloom.componentSelector" $ctx | nindent 6 }}
+  template:
+    {{- include "agentloom.podTemplate" $ctx | nindent 4 }}
+  strategy:
+    canary:
+      maxSurge: 25%
+      maxUnavailable: 0
+      steps:
+        {{- toYaml $r.steps | nindent 8 }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: agentloom-api-success-rate
+  labels:
+    {{- include "agentloom.componentLabels" $ctx | nindent 4 }}
+spec:
+  metrics:
+    - name: success-rate
+      interval: 1m
+      count: 5
+      failureLimit: 1
+      successCondition: "len(result) == 0 || isNaN(result[0]) || result[0] >= {{ $r.analysis.successRateThreshold }}"
+      provider:
+        prometheus:
+          address: {{ $r.analysis.prometheusAddress }}
+          query: |
+            sum(rate(al_http_requests_total{service="api",namespace="{{ .Release.Namespace }}",status!~"5.."}[2m]))
+            / sum(rate(al_http_requests_total{service="api",namespace="{{ .Release.Namespace }}"}[2m]))
+    - name: p95-latency
+      interval: 1m
+      count: 5
+      failureLimit: 1
+      successCondition: "len(result) == 0 || isNaN(result[0]) || result[0] <= {{ $r.analysis.p95LatencySecondsThreshold }}"
+      provider:
+        prometheus:
+          address: {{ $r.analysis.prometheusAddress }}
+          query: |
+            histogram_quantile(0.95, sum by (le) (rate(al_http_request_duration_seconds_bucket{service="api",namespace="{{ .Release.Namespace }}",route!~".*/events"}[2m])))
+{{- end }}

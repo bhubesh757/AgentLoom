@@ -1,0 +1,415 @@
+# Default values = safe base for every environment. values-staging.yaml / values-prod.yaml override.
+# Runs on self-hosted k3s (all open source): images from Harbor, secrets from OpenBao via External
+# Secrets, traffic through Envoy Gateway (Gateway API), Postgres = CloudNativePG + PgBouncer, Valkey.
+nameOverride: ""
+fullnameOverride: ""
+
+global:
+  env: staging            # local | staging | prod  -> AL_ENV
+  domain: agentloom.example.com
+  imagePullSecrets: []    # e.g. [{name: harbor-pull}] (Harbor robot account, synced by ESO)
+  podAnnotations: {}
+  podLabels: {}
+
+# All images come from Harbor (signed with cosign in CI; Kyverno verifies). Placeholder registry.
+image:
+  python:
+    repository: harbor.example.internal/agentloom/python
+    tag: ""               # empty -> .Chart.AppVersion. CI writes the git sha into values-<env>.yaml
+    digest: ""            # set by deploy.yml; digest wins over tag
+    pullPolicy: IfNotPresent
+  toolgate:
+    repository: harbor.example.internal/agentloom/toolgate
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  ingress:
+    repository: harbor.example.internal/agentloom/ingress
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  web:
+    repository: harbor.example.internal/agentloom/web
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+
+serviceAccount:
+  create: true
+  annotations: {}
+  automountToken: false
+
+# In-cluster dependencies installed by deploy/platform. Used for NetworkPolicies and defaults.
+deps:
+  postgres:
+    # CloudNativePG cluster "agentloom-pg". App traffic goes through the PgBouncer Pooler
+    # (transaction mode); migrations use the primary (-rw) directly.
+    namespace: agentloom-data
+    clusterName: agentloom-pg
+    poolerName: agentloom-pg-pooler-rw
+  valkey:
+    namespace: agentloom-data
+    port: 6379
+    service: valkey-haproxy     # HAProxy always points at the current primary (Sentinel failover)
+    podNames: [valkey, valkey-haproxy]   # app.kubernetes.io/name of the pods clients may reach
+  keycloak:
+    namespace: keycloak
+    port: 8080
+  llm:
+    namespace: llm         # Ollama (CPU) or vLLM (GPU nodes); OpenAI-compatible API
+    ports: [11434, 8000]
+
+# Non-secret configuration (ConfigMaps). Secrets come from ExternalSecrets below.
+config:
+  authMode: oidc
+  # Public issuer (must equal the token "iss"); JWKS is fetched in-cluster from Keycloak.
+  oidcIssuer: "https://auth.agentloom.example.com/realms/agentloom"
+  oidcAudience: "agentloom-api"
+  oidcJwksUrl: "http://keycloak-keycloakx-http.keycloak.svc:8080/realms/agentloom/protocol/openid-connect/certs"
+  oidcTenantClaim: tenant_id
+  corsOrigins: "https://app.agentloom.example.com"
+  llm:
+    defaultProvider: mock          # tests/local; staging + prod use openai_compatible -> Ollama/vLLM
+    baseUrl: "http://ollama.llm.svc:11434/v1"
+    model: "qwen2.5:7b-instruct"
+  otelEndpoint: "http://otel-collector.observability.svc:4318"          # Python: OTLP/HTTP
+  rustOtelEndpoint: "http://otel-collector.observability.svc:4317"      # Rust: OTLP/gRPC
+  langfuseHost: "http://langfuse-web.observability.svc:3000"           # self-hosted Langfuse
+  runMaxSteps: 200
+  runMaxCostUsd: 0.5          # governor default (contract v2 B)
+  approvalTtlMinutes: 15      # contract v2 B
+  extraEnv: {}                # any other AL_* key
+  toolgate:
+    rateLimitPerMin: 600
+    httpAllowlist: ""      # comma list of hostnames; empty = deny all outbound
+    maxArgsBytes: 65536
+    toolTimeoutMs: 10000
+    logFormat: json
+    extraEnv:
+      TG_LOG_LEVEL: info
+  ingress:
+    rateLimitPerMin: 120   # per tenant, global across pods (Valkey token bucket)
+    maxBodyBytes: 262144   # 256 KiB
+    extraEnv: {}
+  web:
+    # Runtime config for the static web image (AL_WEB_* -> /config.js at container start, web/docker/).
+    apiUrl: "https://api.agentloom.example.com"
+    ingressUrl: "https://api.agentloom.example.com"   # SSE + hooks are routed to the Rust ingress on the same host
+    authMode: oidc
+    oidcIssuer: "https://auth.agentloom.example.com/realms/agentloom"
+    oidcClientId: agentloom-web
+
+# External Secrets Operator -> OpenBao (KV v2, mount "kv", path <env>/agentloom/app); each key maps to one property.
+externalSecrets:
+  enabled: true
+  apiVersion: external-secrets.io/v1
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: openbao
+  remoteKey: staging/agentloom/app
+  keys:
+    AL_DATABASE_URL: database_url                     # ...@agentloom-pg-pooler-rw.agentloom-data.svc:5432/agentloom
+    AL_DATABASE_MIGRATION_URL: database_migration_url # owner role, ...@agentloom-pg-rw.agentloom-data.svc:5432/agentloom
+    AL_APP_DB_PASSWORD: app_db_password               # migration sets agentloom_app LOGIN PASSWORD
+    AL_REDIS_URL: redis_url                           # redis://:<pw>@valkey-haproxy.agentloom-data.svc:6379/0
+    AL_TOOLGATE_TOKEN: toolgate_token
+    AL_INTERNAL_TOKEN: internal_token                 # API /internal/v1/* (ingress -> api)
+    AL_LLM_API_KEY: llm_api_key                       # optional; Ollama needs none
+    AL_OPENAI_API_KEY: openai_api_key                 # optional paid provider
+    AL_ANTHROPIC_API_KEY: anthropic_api_key           # optional paid provider
+    AL_SENTRY_DSN: glitchtip_dsn                      # GlitchTip speaks the Sentry protocol
+    AL_LANGFUSE_PUBLIC_KEY: langfuse_public_key
+    AL_LANGFUSE_SECRET_KEY: langfuse_secret_key
+    ING_SERVICE_TOKEN: internal_token                 # same value as AL_INTERNAL_TOKEN
+    ING_REDIS_URL: redis_url
+    KEDA_REDIS_ADDRESS: redis_address                 # host:port, KEDA scaler only
+    KEDA_REDIS_PASSWORD: redis_password               # KEDA scaler only
+  # Secret keys each image family receives (least privilege). Migration keys go only to the Job.
+  envFor:
+    python: [AL_DATABASE_URL, AL_REDIS_URL, AL_TOOLGATE_TOKEN, AL_INTERNAL_TOKEN, AL_LLM_API_KEY, AL_OPENAI_API_KEY, AL_ANTHROPIC_API_KEY, AL_SENTRY_DSN, AL_LANGFUSE_PUBLIC_KEY, AL_LANGFUSE_SECRET_KEY]
+    toolgate: []           # TG_SERVICE_TOKEN is mapped from AL_TOOLGATE_TOKEN
+    ingress: [ING_SERVICE_TOKEN, ING_REDIS_URL]
+    web: []
+  # Local k3d/kind without ESO: set enabled=false and create Secret <fullname>-env yourself (scripts/k3d-up.sh does).
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile: { type: RuntimeDefault }
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  privileged: false
+  capabilities: { drop: ["ALL"] }
+
+topologySpread:
+  enabled: true
+  maxSkewZone: 1
+  maxSkewHost: 1
+
+components:
+  api:
+    enabled: true
+    imageKind: python
+    command: ["uvicorn", "agentloom.api.main:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--forwarded-allow-ips", "*", "--no-server-header"]
+    port: 8080
+    metricsPath: /metrics
+    replicas: 2
+    resources:
+      requests: { cpu: 250m, memory: 384Mi }
+      limits: { memory: 768Mi }
+    probes:
+      startup: { path: /healthz, periodSeconds: 5, failureThreshold: 24 }
+      liveness: { path: /healthz, periodSeconds: 10, failureThreshold: 3 }
+      readiness: { path: /readyz, periodSeconds: 5, failureThreshold: 3 }
+    terminationGracePeriodSeconds: 30
+    preStopSleepSeconds: 5      # let Envoy drop the endpoint before SIGTERM
+    hpa: { enabled: true, minReplicas: 2, maxReplicas: 10, cpu: 70 }
+    pdb: { enabled: true, minAvailable: 1 }
+    service: { enabled: true }
+  mcp:
+    enabled: true
+    imageKind: python
+    command: ["uvicorn", "agentloom.mcp_server.main:app", "--host", "0.0.0.0", "--port", "8081", "--no-server-header"]
+    port: 8081
+    metricsPath: /metrics
+    replicas: 2
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+      limits: { memory: 512Mi }
+    probes:
+      startup: { path: /healthz, periodSeconds: 5, failureThreshold: 24 }
+      liveness: { path: /healthz, periodSeconds: 10, failureThreshold: 3 }
+      readiness: { path: /healthz, periodSeconds: 5, failureThreshold: 3 }
+    terminationGracePeriodSeconds: 30
+    preStopSleepSeconds: 5
+    hpa: { enabled: true, minReplicas: 2, maxReplicas: 6, cpu: 70 }
+    pdb: { enabled: true, minAvailable: 1 }
+    service: { enabled: true }
+  toolgate:
+    enabled: true
+    imageKind: toolgate
+    command: []             # image ENTRYPOINT runs the toolgate binary
+    port: 8090
+    metricsPath: /metrics
+    replicas: 3
+    runAsUser: 65532        # distroless "nonroot"
+    resources:
+      requests: { cpu: 200m, memory: 64Mi }
+      limits: { memory: 256Mi }
+    probes:
+      startup: { path: /healthz, periodSeconds: 2, failureThreshold: 30 }
+      liveness: { path: /healthz, periodSeconds: 10, failureThreshold: 3 }
+      readiness: { path: /readyz, periodSeconds: 5, failureThreshold: 2 }
+    terminationGracePeriodSeconds: 20
+    preStopSleepSeconds: 5
+    hpa: { enabled: true, minReplicas: 3, maxReplicas: 20, cpu: 60 }
+    pdb: { enabled: true, minAvailable: 2 }
+    service: { enabled: true }
+  # Rust ingress (contract v2 D): webhooks (HMAC, dedupe, per-tenant bucket) + SSE fan-out.
+  ingress:
+    enabled: true
+    imageKind: ingress
+    command: []
+    port: 8070
+    metricsPath: /metrics
+    replicas: 2
+    runAsUser: 65532
+    resources:
+      requests: { cpu: 100m, memory: 64Mi }
+      limits: { memory: 256Mi }
+    probes:
+      startup: { path: /healthz, periodSeconds: 2, failureThreshold: 30 }
+      liveness: { path: /healthz, periodSeconds: 10, failureThreshold: 3 }
+      readiness: { path: /readyz, periodSeconds: 5, failureThreshold: 2 }
+    # Long-lived SSE: clients reconnect to another pod and resume with Last-Event-ID.
+    terminationGracePeriodSeconds: 60
+    preStopSleepSeconds: 10
+    hpa: { enabled: false }
+    # "HPA on requests/CPU": KEDA owns the HPA (CPU + Prometheus request rate + open SSE streams).
+    keda:
+      enabled: true
+      minReplicas: 2
+      maxReplicas: 20
+      pollingInterval: 15
+      cooldownPeriod: 300
+      cpu: "70"
+      prometheus:
+        serverAddress: http://kube-prometheus-stack-prometheus.monitoring.svc:9090
+        triggers:
+          - name: rps
+            query: sum(rate(ing_requests_total{service="ingress",namespace="NAMESPACE"}[1m]))
+            threshold: "200"         # requests/s per pod
+          - name: sse
+            query: sum(ing_sse_connections{service="ingress",namespace="NAMESPACE"})
+            threshold: "2000"        # open SSE streams per pod
+    pdb: { enabled: true, minAvailable: 1 }
+    service: { enabled: true }
+  # Static front end (nginx, non-root, port 8088).
+  web:
+    enabled: true
+    imageKind: web
+    command: []
+    port: 8088
+    metricsPath: ""         # nginx exposes no /metrics -> no ServiceMonitor
+    replicas: 2
+    runAsUser: 101          # nginx-unprivileged uid
+    resources:
+      requests: { cpu: 25m, memory: 32Mi }
+      limits: { memory: 128Mi }
+    probes:
+      startup: { path: /healthz, periodSeconds: 2, failureThreshold: 15 }
+      liveness: { path: /healthz, periodSeconds: 10, failureThreshold: 3 }
+      readiness: { path: /healthz, periodSeconds: 5, failureThreshold: 2 }
+    terminationGracePeriodSeconds: 15
+    preStopSleepSeconds: 5
+    # rootfs stays read-only: nginx temp files in /var/cache/nginx, generated config.js + CSP in /tmp (emptyDir)
+    extraEmptyDirs: [{ name: nginx-cache, mountPath: /var/cache/nginx }]
+    hpa: { enabled: true, minReplicas: 2, maxReplicas: 6, cpu: 70 }
+    pdb: { enabled: true, minAvailable: 1 }
+    service: { enabled: true }
+
+# Engine workers: one Deployment per lane from a single template (design: worker-fast / flow / batch).
+# Each lane reads its own Valkey stream (AL_RUNS_STREAM); KEDA scales each lane on its own lag.
+worker:
+  imageKind: python
+  command: ["python", "-m", "agentloom.worker"]
+  port: 9100              # metrics + health
+  metricsPath: /metrics
+  consumerGroup: engine
+  probes:
+    startup: { path: /metrics, periodSeconds: 5, failureThreshold: 24 }
+    liveness: { path: /metrics, periodSeconds: 15, failureThreshold: 4 }
+  preStopSleepSeconds: 0
+  keda:
+    pollingInterval: 15
+    cooldownPeriod: 300
+    enableTLS: false        # in-cluster Valkey, NetworkPolicy-restricted
+    addressSecretKey: KEDA_REDIS_ADDRESS
+    passwordSecretKey: KEDA_REDIS_PASSWORD
+    cpu: "75"
+  lanes:
+    fast:                  # single-agent chats, short tools; low latency
+      enabled: true
+      stream: "al:runs:fast"
+      lagCount: "5"
+      minReplicas: 2
+      maxReplicas: 20
+      terminationGracePeriodSeconds: 60
+      resources:
+        requests: { cpu: 250m, memory: 384Mi }
+        limits: { memory: 768Mi }
+      pdb: { enabled: true, minAvailable: 1 }
+    flow:                  # multi-step flows (default lane; keeps the v1 stream name)
+      enabled: true
+      stream: "al:runs"
+      lagCount: "20"
+      minReplicas: 2
+      maxReplicas: 30
+      terminationGracePeriodSeconds: 120   # finish the step, checkpoint, release the claim
+      resources:
+        requests: { cpu: 500m, memory: 512Mi }
+        limits: { memory: 1Gi }
+      pdb: { enabled: true, minAvailable: 1 }
+    batch:                 # evals, bulk and scheduled runs; scales to zero
+      enabled: true
+      stream: "al:runs:batch"
+      lagCount: "50"
+      minReplicas: 0
+      maxReplicas: 10
+      terminationGracePeriodSeconds: 300
+      resources:
+        requests: { cpu: 500m, memory: 512Mi }
+        limits: { memory: 2Gi }
+      pdb: { enabled: false, minAvailable: 0 }
+
+# Argo Rollouts canary for api (10 -> 50 -> 100 with Prometheus analysis). Replica-weighted canary;
+# an exact traffic split needs the Rollouts Gateway API plugin (docs/DEPLOY.md).
+rollouts:
+  enabled: false
+  steps:
+    - setWeight: 10
+    - pause: { duration: 5m }
+    - analysis: { templates: [{ templateName: agentloom-api-success-rate }] }
+    - setWeight: 50
+    - pause: { duration: 10m }
+    - analysis: { templates: [{ templateName: agentloom-api-success-rate }] }
+  analysis:
+    prometheusAddress: http://kube-prometheus-stack-prometheus.monitoring.svc:9090
+    successRateThreshold: 0.99
+    p95LatencySecondsThreshold: 0.3
+
+# Alembic migration Job: Helm pre-install/pre-upgrade hook = Argo CD PreSync (expand-only, docs/DEPLOY.md)
+migrations:
+  enabled: true
+  command: ["alembic", "upgrade", "head"]
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 86400
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 512Mi }
+
+# Gateway API routes on the shared Envoy Gateway (deploy/platform). Default traffic path.
+# api host: /hooks/* and /v1/runs/{id}/events -> Rust ingress; /v1 + /healthz -> api.
+# /internal and /metrics are never routed. app host: / -> web. mcp host: /mcp -> mcp.
+gateway:
+  enabled: true
+  parentRef:
+    name: public
+    namespace: envoy-gateway-system
+    sectionName: https
+  hosts:
+    app: app.agentloom.example.com
+    api: api.agentloom.example.com
+    mcp: mcp.agentloom.example.com
+  sseIdleTimeout: 3600s
+  requestTimeout: 60s
+  # Coarse per-client-IP limit at the edge for webhooks (tenant limits live in the ingress service).
+  hooksRateLimitPerMinute: 600
+
+# Legacy: plain Kubernetes Ingress (e.g. ingress-nginx on a dev cluster). Off by default.
+ingress:
+  enabled: false
+  className: nginx
+  clusterIssuer: letsencrypt-prod
+  hosts:
+    api: api.agentloom.example.com
+    mcp: mcp.agentloom.example.com
+    app: app.agentloom.example.com
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "2m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+  tlsSecretName: agentloom-tls
+
+networkPolicy:
+  enabled: true
+  gatewayNamespace: envoy-gateway-system   # Envoy proxy pods
+  ingressControllerNamespace: ingress-nginx  # only used when ingress.enabled
+  monitoringNamespace: monitoring
+  otelCollector: { namespace: observability, ports: [4317, 4318] }
+  # Other observability backends the Python pods call directly (Langfuse web 3000, GlitchTip 8000)
+  observabilityPorts: [3000, 8000]
+  # Private / link-local ranges toolgate and workers may never reach on 443 (SSRF)
+  blockedEgressCidrs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"]
+  # Hostname allowlists need an FQDN-aware CNI (Cilium). k3s default flannel cannot; off by default.
+  ciliumFqdn:
+    enabled: false
+    toolgateAllowlist: []
+    workerAllowlist: []    # paid LLM APIs if a tenant enables them, e.g. ["api.openai.com"]
+
+monitoring:
+  serviceMonitor:
+    enabled: true
+    interval: 30s
+    labels: { release: kube-prometheus-stack }
+  prometheusRule:
+    enabled: true
+    labels: { release: kube-prometheus-stack }
+  grafanaDashboards:
+    enabled: true
+    labels: { grafana_dashboard: "1" }

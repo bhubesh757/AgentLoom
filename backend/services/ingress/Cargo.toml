@@ -1,0 +1,63 @@
+[package]
+name = "ingress"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "AgentLoom ingress: signed webhooks (HMAC, dedupe, rate limit) and SSE fan-out"
+license = "UNLICENSED"
+publish = false
+
+[[bin]]
+name = "ingress"
+path = "src/main.rs"
+
+[lib]
+name = "ingress"
+path = "src/lib.rs"
+
+[features]
+default = []
+# OTLP trace export via tracing-opentelemetry. Off by default to keep builds fast.
+otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry"]
+
+[dependencies]
+axum = { version = "0.8", features = ["macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-util = { version = "0.7" }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["trace", "request-id", "propagate-header", "catch-panic", "cors"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter", "fmt"] }
+prometheus = { version = "0.14", default-features = false }
+redis = { version = "0.32", default-features = false, features = ["tokio-comp", "connection-manager", "script", "streams", "aio"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+dashmap = "6"
+subtle = "2"
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+rand = "0.9"
+uuid = { version = "1", features = ["v4"] }
+thiserror = "2"
+http = "1"
+
+opentelemetry = { version = "0.30", optional = true }
+opentelemetry_sdk = { version = "0.30", optional = true, features = ["rt-tokio"] }
+opentelemetry-otlp = { version = "0.30", optional = true, features = ["grpc-tonic"] }
+tracing-opentelemetry = { version = "0.31", optional = true }
+
+[dev-dependencies]
+http-body-util = "0.1"
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["full", "test-util"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

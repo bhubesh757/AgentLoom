@@ -1,0 +1,143 @@
+# AgentLoom symptom + cause alerts. SLO burn-rate alerts live in slo-generated.yaml (from Sloth).
+# severity=critical pages (PagerDuty); severity=warning opens a ticket (Slack).
+# Every alert carries runbook_url. Metric names follow docs/CONTRACTS.md section 10.
+groups:
+  - name: agentloom.api
+    rules:
+      - alert: AgentLoomApiHigh5xxRate
+        expr: |
+          sum(rate(al_http_requests_total{service="api",status=~"5.."}[5m]))
+            / clamp_min(sum(rate(al_http_requests_total{service="api"}[5m])), 1e-9) > 0.05
+          and sum(rate(al_http_requests_total{service="api"}[5m])) > 0.5
+        for: 5m
+        labels: { severity: critical, team: agentloom }
+        annotations:
+          summary: "API 5xx rate is {{ $value | humanizePercentage }} (> 5 %)"
+          description: "More than 5 % of API responses are 5xx for 5 minutes."
+          runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/api-high-5xx.md"
+      - alert: AgentLoomApiP95LatencyHigh
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(al_http_request_duration_seconds_bucket{service="api",route!~".*/events"}[5m]))) > 0.3
+        for: 15m
+        labels: { severity: warning, team: agentloom }
+        annotations:
+          summary: "API p95 latency {{ $value | humanizeDuration }} (> 300 ms) for 15 m"
+          runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/api-p95-latency.md"
+      - alert: AgentLoomTargetDown
+        expr: up{service=~"api|worker|mcp|toolgate"} == 0
+        for: 5m
+        labels: { severity: warning, team: agentloom }
+        annotations:
+          summary: "{{ $labels.service }} target {{ $labels.instance }} is down"
+          runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/target-down.md"
+
+  - name: agentloom.runs
+    rules:
+      - alert: AgentLoomRunFailureRateHigh
+        expr: |
+          sum(rate(al_runs_total{status="failed"}[15m]))
+            / clamp_min(sum(rate(al_runs_total{status=~"succeeded|failed|blocked|cancelled"}[15m])), 1e-9) > 0.05
+          and sum(rate(al_runs_total[15m])) > 0.05
+        for: 10m
+        labels: { severity: critical, team: agentloom }
+        annotations:
+          summary: "Run failure rate {{ $value | humanizePercentage }} (> 5 %)"
+          runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/run-failure-rate.md"
+      - alert: AgentLoomOutboxLagHigh
+        expr: max(al_outbox_lag_seconds) > 10
+        for: 5m
+        labels: { severity: warning, team: agentloom }
+        annotations:
+          summary: "Outbox lag {{ $value | humanizeDuration }} (> 10 s)"
+          runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/outbox-lag.md"
+      - alert: AgentLoomOutboxLagCritical
+        expr: max(al_outbox_lag_seconds) > 60
+        for: 5m
+        labels: { severity: critical, team: agentloom }
+        annotations:
+          summary: "Outbox lag {{ $value | humanizeDuration }} (> 60 s): runs are not starting"
+          runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/outbox-lag.md"
+      - alert: AgentLoomQueueDepthHigh
+        expr: max(al_queue_depth) > 500
+        for: 10m
+        labels: { severity: warning, team: agentloom }
+        annotations:
+          summary: "Run queue depth {{ $value }} (> 500) for 10 m"
+          runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/queue-depth.md"
+      - alert: AgentLoomDlqGrowing
+        expr: delta(redis_stream_length{stream="al:runs:dlq"}[30m]) > 0
+        for: 5m
+        labels: { severity: critical, team: agentloom }
+        annotations:
+          summary: "Poison messages are landing in al:runs:dlq"
+          runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/dlq-growing.md"
+      - alert: AgentLoomApprovalsStuck
+        # Oldest pending approval older than TTL (60 m) + 10 m grace = expiry sweeper is not running.
+        expr: max(al_approvals_oldest_pending_age_seconds) > 4200
+        for: 5m
+        labels: { severity: warning, team: agentloom }
+        annotations:
+          summary: "A pending approval is {{ $value | humanizeDuration }} old (TTL 60 m)"
+          runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/approvals-stuck.md"
+      - alert: AgentLoomLlmProviderErrors
+        # Absolute rate until a request counter exists (al_llm_requests_total asked for in DISCUSSION.md).
+        expr: sum by (provider) (rate(al_llm_errors_total[5m])) > 0.2
+        for: 10m
+        labels: { severity: warning, team: agentloom }
+        annotations:
+          summary: "LLM provider {{ $labels.provider }} errors at {{ $value | humanize }}/s"
+          runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/llm-provider-errors.md"
+      - alert: AgentLoomLlmCostAnomaly
+        expr: |
+          sum(rate(al_llm_cost_usd_total[1h])) > 3 * sum(rate(al_llm_cost_usd_total[7d] offset 1h))
+          and sum(rate(al_llm_cost_usd_total[1h])) * 3600 > 1
+        for: 30m
+        labels: { severity: warning, team: agentloom }
+        annotations:
+          summary: "LLM spend is more than 3x the 7-day average"
+          runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/llm-cost-anomaly.md"
+
+  - name: agentloom.toolgate
+    rules:
+      - alert: AgentLoomToolgateRateLimitSpike
+        expr: |
+          sum(rate(tg_rate_limited_total[5m]))
+            / clamp_min(sum(rate(tg_execute_total[5m])), 1e-9) > 0.10
+          and sum(rate(tg_rate_limited_total[5m])) > 0.2
+        for: 10m
+        labels: { severity: warning, team: agentloom }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of tool calls are rate limited"
+          runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/toolgate-rate-limit.md"
+      - alert: AgentLoomToolgateDenialsSpike
+        expr: sum(rate(tg_execute_total{status="denied"}[10m])) > 1
+        for: 10m
+        labels: { severity: warning, team: agentloom }
+        annotations:
+          summary: "Toolgate policy/SSRF denials above 1/s: possible abuse or bad allowlist"
+          runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/toolgate-denials.md"
+
+  - name: agentloom.platform
+    rules:
+      - alert: AgentLoomPodRestarting
+        expr: increase(kube_pod_container_status_restarts_total{namespace=~"agentloom.*"}[30m]) > 3
+        labels: { severity: warning, team: agentloom }
+        annotations:
+          summary: "{{ $labels.namespace }}/{{ $labels.pod }} restarted {{ $value }} times in 30 m"
+          runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/pod-restarts.md"
+      - alert: AgentLoomPostgresConnectionsHigh
+        expr: |
+          sum by (server) (pg_stat_activity_count) / on (server) max by (server) (pg_settings_max_connections) > 0.85
+        for: 10m
+        labels: { severity: critical, team: agentloom }
+        annotations:
+          summary: "Postgres connections at {{ $value | humanizePercentage }} of max"
+          runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/db-connections.md"
+      - alert: AgentLoomRedisMemoryHigh
+        expr: redis_memory_used_bytes / clamp_min(redis_memory_max_bytes, 1) > 0.85
+        for: 10m
+        labels: { severity: warning, team: agentloom }
+        annotations:
+          summary: "Redis memory at {{ $value | humanizePercentage }} (noeviction: writes will fail at 100 %)"
+          runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/redis-memory.md"
