@@ -22,7 +22,10 @@ async fn claim_then_duplicate_then_complete() {
         s.claim(&k, 10, 60, "~pending:a", ttl).await.unwrap(),
         Claim::Claimed { remaining: 9 }
     );
-    assert_eq!(s.claim(&k, 10, 60, "~pending:b", ttl).await.unwrap(), Claim::Pending);
+    assert_eq!(
+        s.claim(&k, 10, 60, "~pending:b", ttl).await.unwrap(),
+        Claim::Pending
+    );
     s.complete(&k.dedupe, "run-1", ttl).await.unwrap();
     assert_eq!(
         s.claim(&k, 10, 60, "~pending:c", ttl).await.unwrap(),
@@ -38,7 +41,10 @@ async fn release_only_deletes_our_own_marker() {
     let ttl = Duration::from_secs(60);
     s.claim(&k, 10, 60, "~pending:mine", ttl).await.unwrap();
     s.release(&k.dedupe, "~pending:other").await.unwrap();
-    assert_eq!(s.get(&k.dedupe).await.unwrap().as_deref(), Some("~pending:mine"));
+    assert_eq!(
+        s.get(&k.dedupe).await.unwrap().as_deref(),
+        Some("~pending:mine")
+    );
     s.release(&k.dedupe, "~pending:mine").await.unwrap();
     assert_eq!(s.get(&k.dedupe).await.unwrap(), None);
     // After a completed run, a late release from a stale attempt must not delete it.
@@ -57,7 +63,9 @@ async fn pending_marker_expires_so_a_crashed_pod_frees_the_key() {
         .unwrap();
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(matches!(
-        s.claim(&k, 10, 60, "~pending:y", Duration::from_secs(5)).await.unwrap(),
+        s.claim(&k, 10, 60, "~pending:y", Duration::from_secs(5))
+            .await
+            .unwrap(),
         Claim::Claimed { .. }
     ));
 }
@@ -82,7 +90,10 @@ async fn lua_bucket_matches_the_rust_model() {
             }
             (Claim::Limited { retry_after_ms }, Decision::Limited { retry_after_ms: w }) => {
                 // The server clock moved a few ms between calls; allow for it.
-                assert!(retry_after_ms <= w && retry_after_ms + 50 >= w, "{retry_after_ms} vs {w}");
+                assert!(
+                    retry_after_ms <= w && retry_after_ms + 50 >= w,
+                    "{retry_after_ms} vs {w}"
+                );
             }
             (g, w) => panic!("claim {i}: lua {g:?} vs model {w:?}"),
         }
@@ -99,7 +110,10 @@ async fn replay_guard_returns_the_first_key() {
     let sk = store::sig_key(TENANT_A, "trg", "abcd");
     let ttl = Duration::from_secs(60);
     assert_eq!(s.replay_guard(&sk, "first", ttl).await.unwrap(), None);
-    assert_eq!(s.replay_guard(&sk, "second", ttl).await.unwrap().as_deref(), Some("first"));
+    assert_eq!(
+        s.replay_guard(&sk, "second", ttl).await.unwrap().as_deref(),
+        Some("first")
+    );
 }
 
 #[tokio::test]
@@ -107,7 +121,11 @@ async fn valkey_down_fails_fast_and_the_breaker_skips_retries() {
     let s = store("redis://127.0.0.1:9");
     let t = Instant::now();
     assert!(s.ping().await.is_err());
-    assert!(t.elapsed() < Duration::from_millis(1_500), "first failure took {:?}", t.elapsed());
+    assert!(
+        t.elapsed() < Duration::from_millis(1_500),
+        "first failure took {:?}",
+        t.elapsed()
+    );
     let t = Instant::now();
     for _ in 0..20 {
         assert!(s.ping().await.is_err());

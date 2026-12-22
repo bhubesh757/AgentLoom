@@ -287,7 +287,10 @@ mod tests {
         assert_eq!(c.port, 8070);
         assert_eq!(c.api_url, "http://api:8080");
         assert_eq!(c.rate_limit_per_min, 120);
-        assert_eq!(c.rate_limit_burst, 120, "burst defaults to the per-minute rate");
+        assert_eq!(
+            c.rate_limit_burst, 120,
+            "burst defaults to the per-minute rate"
+        );
         assert_eq!(c.max_body_bytes, 256 * 1024);
         assert_eq!(c.max_skew_s, 300);
         assert_eq!(c.trigger_cache_ttl, Duration::from_secs(60));
@@ -302,7 +305,10 @@ mod tests {
             ("ING_PORT", "9070"),
             ("ING_RATE_LIMIT_PER_MIN", "30"),
             ("ING_RATE_LIMIT_BURST", "5"),
-            ("ING_CORS_ORIGINS", "https://app.example.com/, http://localhost:5173 ,"),
+            (
+                "ING_CORS_ORIGINS",
+                "https://app.example.com/, http://localhost:5173 ,",
+            ),
             ("ING_VALKEY_FAIL_OPEN", "false"),
             ("ING_LOG_FORMAT", "pretty"),
         ]);

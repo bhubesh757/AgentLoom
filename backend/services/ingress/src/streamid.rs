@@ -23,7 +23,10 @@ impl StreamId {
                 ms: num(ms)?,
                 seq: num(seq)?,
             }),
-            None => Some(Self { ms: num(s)?, seq: 0 }),
+            None => Some(Self {
+                ms: num(s)?,
+                seq: 0,
+            }),
         }
     }
 }
@@ -44,14 +47,32 @@ mod tests {
         let b = StreamId::parse("1700000000000-1").unwrap();
         let c = StreamId::parse("1700000000001").unwrap();
         assert!(a < b && b < c);
-        assert_eq!(c, StreamId { ms: 1_700_000_000_001, seq: 0 });
+        assert_eq!(
+            c,
+            StreamId {
+                ms: 1_700_000_000_001,
+                seq: 0
+            }
+        );
         assert_eq!(b.to_string(), "1700000000000-1");
         assert_eq!(StreamId::parse("0"), Some(StreamId::ZERO));
     }
 
     #[test]
     fn rejects_garbage() {
-        for bad in ["", "-", "1-", "-1", "a-1", "1-b", "1-2-3", " 1-2", "$", "+", "99999999999999999999-0"] {
+        for bad in [
+            "",
+            "-",
+            "1-",
+            "-1",
+            "a-1",
+            "1-b",
+            "1-2-3",
+            " 1-2",
+            "$",
+            "+",
+            "99999999999999999999-0",
+        ] {
             assert_eq!(StreamId::parse(bad), None, "{bad:?}");
         }
     }

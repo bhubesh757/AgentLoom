@@ -9,7 +9,14 @@ use std::time::Duration;
 
 const T: Duration = Duration::from_secs(5);
 
-async fn setup(r: &Redis) -> (String, std::sync::Arc<ingress::AppState>, std::sync::Arc<MockApi>, String) {
+async fn setup(
+    r: &Redis,
+) -> (
+    String,
+    std::sync::Arc<ingress::AppState>,
+    std::sync::Arc<MockApi>,
+    String,
+) {
     let api = mock_api().await;
     let run = new_id();
     api.add_run(&run, TENANT_A, "running");
@@ -30,7 +37,10 @@ async fn two_subscribers_share_one_reader_and_get_the_same_events() {
     assert_eq!((a.status, b.status), (200, 200));
     assert_eq!(a.headers["content-type"], "text/event-stream");
     assert_eq!(a.headers["cache-control"], "no-store");
-    assert!(wait_until(|| st.hubs.active_runs() == 1, T).await, "one reader for the run");
+    assert!(
+        wait_until(|| st.hubs.active_runs() == 1, T).await,
+        "one reader for the run"
+    );
     // Give both subscribers time to finish their (empty) history read.
     tokio::time::sleep(Duration::from_millis(100)).await;
     let id1 = xadd(&r.url, &run, json!({"type": "step", "seq": 1})).await;
@@ -44,7 +54,10 @@ async fn two_subscribers_share_one_reader_and_get_the_same_events() {
         assert_eq!(kinds, ["step", "status", "done"]);
         assert_eq!(data(&got[0])["seq"], 1);
     }
-    assert!(wait_until(|| st.hubs.active_runs() == 0, T).await, "reader cleaned up");
+    assert!(
+        wait_until(|| st.hubs.active_runs() == 0, T).await,
+        "reader cleaned up"
+    );
     assert_eq!(st.metrics.sse_connections.get(), 0);
 }
 
@@ -74,7 +87,12 @@ async fn last_event_id_resumes_after_that_event() {
     assert_eq!(c.next_event(T).await.unwrap().id.unwrap(), id3);
     let id4 = xadd(&r.url, &run, json!({"type": "done"})).await;
     let rest = c.collect_until_end(T).await;
-    assert_eq!(rest.iter().map(|f| f.id.clone().unwrap()).collect::<Vec<_>>(), vec![id4]);
+    assert_eq!(
+        rest.iter()
+            .map(|f| f.id.clone().unwrap())
+            .collect::<Vec<_>>(),
+        vec![id4]
+    );
 }
 
 #[tokio::test]
@@ -147,7 +165,12 @@ async fn finished_run_without_done_event_replays_and_closes() {
     let id1 = xadd(&r.url, &run, json!({"type": "step", "seq": 1})).await;
     let mut c = SseClient::connect(&base, &run, Some(USER_TOKEN), None).await;
     let got = c.collect_until_end(T).await;
-    assert_eq!(got.iter().map(|f| f.id.clone().unwrap()).collect::<Vec<_>>(), vec![id1]);
+    assert_eq!(
+        got.iter()
+            .map(|f| f.id.clone().unwrap())
+            .collect::<Vec<_>>(),
+        vec![id1]
+    );
 }
 
 #[tokio::test]
@@ -161,7 +184,11 @@ async fn heartbeat_comments_keep_the_connection_alive() {
     let (base, _st) = serve(cfg).await;
     let mut c = SseClient::connect(&base, &run, Some(USER_TOKEN), None).await;
     let first = c.next_frame(T).await.unwrap();
-    assert_eq!(first.retry, Some(3000), "first frame sets the reconnect delay");
+    assert_eq!(
+        first.retry,
+        Some(3000),
+        "first frame sets the reconnect delay"
+    );
     let hb = c.next_frame(T).await.unwrap();
     assert!(hb.comment, "{hb:?}");
 }
@@ -178,7 +205,10 @@ async fn reader_stops_when_the_last_subscriber_leaves() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(st.hubs.active_runs(), 1, "still one subscriber");
     drop(b);
-    assert!(wait_until(|| st.hubs.active_runs() == 0, T).await, "reader released");
+    assert!(
+        wait_until(|| st.hubs.active_runs() == 0, T).await,
+        "reader released"
+    );
     assert!(wait_until(|| st.metrics.sse_connections.get() == 0, T).await);
     assert_eq!(metric_value(&base, "ing_sse_active_runs").await, 0.0);
 }
@@ -192,7 +222,10 @@ async fn shutdown_ends_streams_politely() {
     st.shutdown.cancel();
     let bye = c.next_frame(T).await.unwrap();
     assert!(bye.comment && bye.retry == Some(1000), "{bye:?}");
-    assert!(c.next_frame(T).await.is_none(), "stream closed after the goodbye");
+    assert!(
+        c.next_frame(T).await.is_none(),
+        "stream closed after the goodbye"
+    );
 }
 
 #[tokio::test]
@@ -204,16 +237,31 @@ async fn cors_allows_only_configured_origins() {
     let (base, _st) = serve(cfg).await;
     let http = reqwest::Client::new();
     let pre = |origin: &str| {
-        http.request(reqwest::Method::OPTIONS, format!("{base}/v1/runs/{}/events", new_id()))
-            .header("origin", origin)
-            .header("access-control-request-method", "GET")
-            .header("access-control-request-headers", "authorization,last-event-id")
-            .send()
+        http.request(
+            reqwest::Method::OPTIONS,
+            format!("{base}/v1/runs/{}/events", new_id()),
+        )
+        .header("origin", origin)
+        .header("access-control-request-method", "GET")
+        .header(
+            "access-control-request-headers",
+            "authorization,last-event-id",
+        )
+        .send()
     };
     let ok = pre("https://app.example.com").await.unwrap();
-    assert_eq!(ok.headers()["access-control-allow-origin"], "https://app.example.com");
-    let allowed = ok.headers()["access-control-allow-headers"].to_str().unwrap().to_ascii_lowercase();
-    assert!(allowed.contains("authorization") && allowed.contains("last-event-id"), "{allowed}");
+    assert_eq!(
+        ok.headers()["access-control-allow-origin"],
+        "https://app.example.com"
+    );
+    let allowed = ok.headers()["access-control-allow-headers"]
+        .to_str()
+        .unwrap()
+        .to_ascii_lowercase();
+    assert!(
+        allowed.contains("authorization") && allowed.contains("last-event-id"),
+        "{allowed}"
+    );
     let bad = pre("https://evil.example.com").await.unwrap();
     assert!(!bad.headers().contains_key("access-control-allow-origin"));
 }
@@ -234,16 +282,29 @@ async fn slow_subscriber_that_lags_catches_up_from_valkey() {
     let mut conn = redis_conn(&r.url).await;
     let mut pipe = redis::pipe();
     for i in 0..300 {
-        pipe.cmd("XADD").arg(format!("al:events:{run}")).arg("*").arg("data")
+        pipe.cmd("XADD")
+            .arg(format!("al:events:{run}"))
+            .arg("*")
+            .arg("data")
             .arg(json!({"type": "step", "seq": i}).to_string());
     }
-    pipe.cmd("XADD").arg(format!("al:events:{run}")).arg("*").arg("data")
+    pipe.cmd("XADD")
+        .arg(format!("al:events:{run}"))
+        .arg("*")
+        .arg("data")
         .arg(json!({"type": "done"}).to_string());
     let _: Vec<String> = pipe.query_async(&mut conn).await.unwrap();
     let got = c.collect_until_end(Duration::from_secs(10)).await;
     assert_eq!(got.len(), 301, "every event exactly once");
-    let seqs: Vec<i64> = got[..300].iter().map(|f| data(f)["seq"].as_i64().unwrap()).collect();
-    assert_eq!(seqs, (0..300).collect::<Vec<_>>(), "in order, no gaps or duplicates");
+    let seqs: Vec<i64> = got[..300]
+        .iter()
+        .map(|f| data(f)["seq"].as_i64().unwrap())
+        .collect();
+    assert_eq!(
+        seqs,
+        (0..300).collect::<Vec<_>>(),
+        "in order, no gaps or duplicates"
+    );
 }
 
 #[tokio::test]
@@ -258,16 +319,26 @@ async fn joining_mid_stream_gives_every_event_once_in_order() {
     let writer = tokio::spawn(async move {
         let mut conn = redis_conn(&url).await;
         for i in 0..2000 {
-            let _: String = redis::cmd("XADD").arg(format!("al:events:{run2}")).arg("*")
-                .arg("data").arg(json!({"type": "step", "seq": i}).to_string())
-                .query_async(&mut conn).await.unwrap();
+            let _: String = redis::cmd("XADD")
+                .arg(format!("al:events:{run2}"))
+                .arg("*")
+                .arg("data")
+                .arg(json!({"type": "step", "seq": i}).to_string())
+                .query_async(&mut conn)
+                .await
+                .unwrap();
             if i % 50 == 0 {
                 tokio::task::yield_now().await;
             }
         }
-        let _: String = redis::cmd("XADD").arg(format!("al:events:{run2}")).arg("*")
-            .arg("data").arg(json!({"type": "done"}).to_string())
-            .query_async(&mut conn).await.unwrap();
+        let _: String = redis::cmd("XADD")
+            .arg(format!("al:events:{run2}"))
+            .arg("*")
+            .arg("data")
+            .arg(json!({"type": "done"}).to_string())
+            .query_async(&mut conn)
+            .await
+            .unwrap();
     });
     // Several subscribers join while events are being written.
     let mut joiners = Vec::new();
@@ -284,8 +355,14 @@ async fn joining_mid_stream_gives_every_event_once_in_order() {
     for j in joiners {
         let got = j.await.unwrap();
         assert_eq!(got.len(), 2001, "history + live = every event once");
-        let seqs: Vec<i64> = got[..2000].iter().map(|f| data(f)["seq"].as_i64().unwrap()).collect();
+        let seqs: Vec<i64> = got[..2000]
+            .iter()
+            .map(|f| data(f)["seq"].as_i64().unwrap())
+            .collect();
         assert_eq!(seqs, (0..2000).collect::<Vec<_>>());
     }
-    assert_eq!(first.collect_until_end(Duration::from_secs(20)).await.len(), 2001);
+    assert_eq!(
+        first.collect_until_end(Duration::from_secs(20)).await.len(),
+        2001
+    );
 }

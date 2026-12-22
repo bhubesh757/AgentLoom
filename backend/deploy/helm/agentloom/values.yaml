@@ -256,7 +256,7 @@ components:
     port: 8088
     metricsPath: ""         # nginx exposes no /metrics -> no ServiceMonitor
     replicas: 2
-    runAsUser: 101          # nginx-unprivileged uid
+    runAsUser: 10101        # high uid (nginx-unprivileged runs as any uid; writable paths are /tmp)
     resources:
       requests: { cpu: 25m, memory: 32Mi }
       limits: { memory: 128Mi }

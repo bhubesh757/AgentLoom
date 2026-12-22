@@ -207,7 +207,11 @@ fn bearer_ok(h: &HeaderMap) -> bool {
     h.get("authorization").and_then(|v| v.to_str().ok()) == Some(&format!("Bearer {SERVICE_TOKEN}"))
 }
 
-async fn m_trigger(State(m): State<Arc<MockApi>>, Path(id): Path<String>, h: HeaderMap) -> Response {
+async fn m_trigger(
+    State(m): State<Arc<MockApi>>,
+    Path(id): Path<String>,
+    h: HeaderMap,
+) -> Response {
     if m.down.load(Ordering::SeqCst) {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -228,7 +232,10 @@ async fn m_fire(
     Json(body): Json<Value>,
 ) -> Response {
     let n = m.fire_calls.fetch_add(1, Ordering::SeqCst);
-    m.fire_bodies.lock().unwrap().push((h.clone(), body.clone()));
+    m.fire_bodies
+        .lock()
+        .unwrap()
+        .push((h.clone(), body.clone()));
     if !bearer_ok(&h) {
         return problem(StatusCode::UNAUTHORIZED, "bad service token");
     }
@@ -273,7 +280,9 @@ async fn m_run(State(m): State<Arc<MockApi>>, Path(id): Path<String>, h: HeaderM
         _ => return problem(StatusCode::UNAUTHORIZED, "Not authenticated"),
     };
     match m.runs.lock().unwrap().get(&id) {
-        Some((t, status)) if t == tenant => Json(json!({"id": id, "status": status})).into_response(),
+        Some((t, status)) if t == tenant => {
+            Json(json!({"id": id, "status": status})).into_response()
+        }
         _ => problem(StatusCode::NOT_FOUND, "Run not found"),
     }
 }
@@ -399,7 +408,12 @@ pub struct SseClient {
 }
 
 impl SseClient {
-    pub async fn connect(base: &str, run_id: &str, auth: Option<&str>, last_id: Option<&str>) -> Self {
+    pub async fn connect(
+        base: &str,
+        run_id: &str,
+        auth: Option<&str>,
+        last_id: Option<&str>,
+    ) -> Self {
         let client = reqwest::Client::new();
         let mut rb = client.get(format!("{base}/v1/runs/{run_id}/events"));
         if let Some(a) = auth {
@@ -413,7 +427,14 @@ impl SseClient {
         let headers = resp.headers().clone();
         if status != 200 {
             let body = resp.text().await.unwrap_or_default();
-            return Self { status, headers, stream: None, buf: String::new(), pending: Default::default(), body };
+            return Self {
+                status,
+                headers,
+                stream: None,
+                buf: String::new(),
+                pending: Default::default(),
+                body,
+            };
         }
         Self {
             status,
@@ -469,7 +490,12 @@ impl SseClient {
 }
 
 pub async fn metric_value(base: &str, name: &str) -> f64 {
-    let text = reqwest::get(format!("{base}/metrics")).await.unwrap().text().await.unwrap();
+    let text = reqwest::get(format!("{base}/metrics"))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
     text.lines()
         .find(|l| l.starts_with(name) && l[name.len()..].starts_with([' ', '{']))
         .and_then(|l| l.rsplit(' ').next())

@@ -76,7 +76,9 @@ async fn valid_hook_fires_a_run() {
     let r = need_redis!();
     let (api, t) = setup().await;
     let (app, _) = app(config(&api, &r.url));
-    let req = Hook::new(&t, json!({"ticket": 42})).delivery("d-1").request();
+    let req = Hook::new(&t, json!({"ticket": 42}))
+        .delivery("d-1")
+        .request();
     let (s, h, v) = send(&app, req).await;
     assert_eq!(s, StatusCode::ACCEPTED, "{v}");
     assert_eq!(v["deduplicated"], false);
@@ -85,13 +87,20 @@ async fn valid_hook_fires_a_run() {
     assert!(h.contains_key("x-request-id"));
     assert_eq!(api.fire_calls.load(Ordering::SeqCst), 1);
     let (hdrs, body) = api.fire_bodies.lock().unwrap()[0].clone();
-    assert_eq!(body["payload"], json!({"ticket": 42}), "payload is the JSON body");
+    assert_eq!(
+        body["payload"],
+        json!({"ticket": 42}),
+        "payload is the JSON body"
+    );
     assert_eq!(body["dedupe_key"].as_str().unwrap().len(), 64);
     assert_eq!(
         hdrs["authorization"].to_str().unwrap(),
         format!("Bearer {SERVICE_TOKEN}")
     );
-    assert_eq!(hdrs["x-request-id"], h["x-request-id"], "request id is propagated");
+    assert_eq!(
+        hdrs["x-request-id"], h["x-request-id"],
+        "request id is propagated"
+    );
 }
 
 #[tokio::test]
@@ -117,10 +126,15 @@ async fn bad_signature_is_401_and_never_fires() {
     let (s, h, v) = send(&app, hook.request()).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert_eq!(v["status"], "unauthorized");
-    assert_eq!(v["reason"], "invalid signature or timestamp", "no hint which part failed");
+    assert_eq!(
+        v["reason"], "invalid signature or timestamp",
+        "no hint which part failed"
+    );
     assert!(!h.contains_key("www-authenticate"));
     // Missing headers are the same 401.
-    let req = Request::post(format!("/hooks/{t}")).body(Body::from("{}")).unwrap();
+    let req = Request::post(format!("/hooks/{t}"))
+        .body(Body::from("{}"))
+        .unwrap();
     let (s, _, _) = send(&app, req).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert_eq!(api.fire_calls.load(Ordering::SeqCst), 0);
@@ -173,7 +187,11 @@ async fn unknown_disabled_or_malformed_trigger_is_404() {
     let before = api.lookup_calls.load(Ordering::SeqCst);
     let (s, _, _) = send(&app, Hook::new("not-a-uuid", json!({})).request()).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
-    assert_eq!(api.lookup_calls.load(Ordering::SeqCst), before, "no API call for garbage ids");
+    assert_eq!(
+        api.lookup_calls.load(Ordering::SeqCst),
+        before,
+        "no API call for garbage ids"
+    );
     assert_eq!(api.fire_calls.load(Ordering::SeqCst), 0);
 }
 
@@ -205,7 +223,11 @@ async fn cached_trigger_survives_an_api_lookup_outage() {
     assert_eq!(s, StatusCode::ACCEPTED);
     api.down.store(true, Ordering::SeqCst);
     let (s, _, v) = send(&app, Hook::new(&t, json!({"n": 2})).request()).await;
-    assert_eq!(s, StatusCode::ACCEPTED, "stale trigger used while the API is down: {v}");
+    assert_eq!(
+        s,
+        StatusCode::ACCEPTED,
+        "stale trigger used while the API is down: {v}"
+    );
     // An uncached trigger cannot be checked: 503 with Retry-After, not 404.
     let other = new_id();
     api.add_trigger(&other, TENANT_A, true, 900);
@@ -219,7 +241,11 @@ async fn duplicate_delivery_returns_the_first_run_and_fires_once() {
     let r = need_redis!();
     let (api, t) = setup().await;
     let (app, _) = app(config(&api, &r.url));
-    let (s1, _, v1) = send(&app, Hook::new(&t, json!({"a": 1})).delivery("gh-123").request()).await;
+    let (s1, _, v1) = send(
+        &app,
+        Hook::new(&t, json!({"a": 1})).delivery("gh-123").request(),
+    )
+    .await;
     assert_eq!(s1, StatusCode::ACCEPTED);
     // Sender retry: same delivery id, a new timestamp and signature.
     let mut again = Hook::new(&t, json!({"a": 1})).delivery("gh-123");
@@ -268,10 +294,17 @@ async fn concurrent_duplicate_waits_for_the_first_run_id() {
     let (api, t) = setup().await;
     *api.fire_delay.lock().unwrap() = Duration::from_millis(300);
     let (app, _) = app(config(&api, &r.url));
-    let a = send(&app, Hook::new(&t, json!({"x": 1})).delivery("race").request());
+    let a = send(
+        &app,
+        Hook::new(&t, json!({"x": 1})).delivery("race").request(),
+    );
     let b = async {
         tokio::time::sleep(Duration::from_millis(50)).await;
-        send(&app, Hook::new(&t, json!({"x": 1})).delivery("race").request()).await
+        send(
+            &app,
+            Hook::new(&t, json!({"x": 1})).delivery("race").request(),
+        )
+        .await
     };
     let ((sa, _, va), (sb, _, vb)) = tokio::join!(a, b);
     assert_eq!(sa, StatusCode::ACCEPTED);
@@ -288,15 +321,25 @@ async fn concurrent_duplicate_answers_pending_when_the_wait_runs_out() {
     let mut cfg = config(&api, &r.url);
     cfg.dedupe_wait = Duration::from_millis(50);
     let (app, _) = app(cfg);
-    let a = send(&app, Hook::new(&t, json!({"x": 1})).delivery("race2").request());
+    let a = send(
+        &app,
+        Hook::new(&t, json!({"x": 1})).delivery("race2").request(),
+    );
     let b = async {
         tokio::time::sleep(Duration::from_millis(50)).await;
-        send(&app, Hook::new(&t, json!({"x": 1})).delivery("race2").request()).await
+        send(
+            &app,
+            Hook::new(&t, json!({"x": 1})).delivery("race2").request(),
+        )
+        .await
     };
     let ((sa, _, _), (sb, _, vb)) = tokio::join!(a, b);
     assert_eq!(sa, StatusCode::ACCEPTED);
     assert_eq!(sb, StatusCode::ACCEPTED);
-    assert_eq!(vb, json!({"run_id": null, "deduplicated": true, "status": "pending"}));
+    assert_eq!(
+        vb,
+        json!({"run_id": null, "deduplicated": true, "status": "pending"})
+    );
     assert_eq!(api.fire_calls.load(Ordering::SeqCst), 1);
 }
 
@@ -338,13 +381,21 @@ async fn api_5xx_is_retried_then_502_and_the_key_is_freed() {
     let (api, t) = setup().await;
     api.set_fire(FireMode::Always(503));
     let (app, _) = app(config(&api, &r.url));
-    let (s, _, v) = send(&app, Hook::new(&t, json!({"a": 1})).delivery("d-5xx").request()).await;
+    let (s, _, v) = send(
+        &app,
+        Hook::new(&t, json!({"a": 1})).delivery("d-5xx").request(),
+    )
+    .await;
     assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
     assert_eq!(v["status"], "upstream_error");
     assert_eq!(api.fire_calls.load(Ordering::SeqCst), 3, "3 attempts");
     // The sender retries later: not stuck on "pending", it fires.
     api.set_fire(FireMode::Ok);
-    let (s, _, v) = send(&app, Hook::new(&t, json!({"a": 1})).delivery("d-5xx").request()).await;
+    let (s, _, v) = send(
+        &app,
+        Hook::new(&t, json!({"a": 1})).delivery("d-5xx").request(),
+    )
+    .await;
     assert_eq!(s, StatusCode::ACCEPTED, "{v}");
 }
 
@@ -406,7 +457,11 @@ async fn valkey_down_fails_open_or_closed_as_configured() {
     let open = config(&api, "redis://127.0.0.1:9");
     let (app_open, _) = app(open.clone());
     let (s, _, v) = send(&app_open, Hook::new(&t, json!({"a": 1})).request()).await;
-    assert_eq!(s, StatusCode::ACCEPTED, "fail-open fires; the API idempotency key still dedupes: {v}");
+    assert_eq!(
+        s,
+        StatusCode::ACCEPTED,
+        "fail-open fires; the API idempotency key still dedupes: {v}"
+    );
     let (s, _, v) = send(&app_open, Hook::new(&t, json!({"a": 1})).request()).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["deduplicated"], true, "API-side dedupe reported");

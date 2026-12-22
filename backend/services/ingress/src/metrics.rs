@@ -74,16 +74,18 @@ impl Metrics {
             "Runs with a shared Valkey stream reader on this pod",
         )
         .expect("metric");
-        let sse_events =
-            IntCounter::new("ing_sse_events_total", "Events read from Valkey streams")
-                .expect("metric");
+        let sse_events = IntCounter::new("ing_sse_events_total", "Events read from Valkey streams")
+            .expect("metric");
         let sse_lagged = IntCounter::new(
             "ing_sse_lagged_total",
             "Subscribers that fell behind and caught up from Valkey",
         )
         .expect("metric");
         let valkey_errors = IntCounterVec::new(
-            Opts::new("ing_valkey_errors_total", "Valkey command failures by operation"),
+            Opts::new(
+                "ing_valkey_errors_total",
+                "Valkey command failures by operation",
+            ),
             &["op"],
         )
         .expect("metric");

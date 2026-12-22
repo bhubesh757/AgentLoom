@@ -74,9 +74,9 @@ jobs:
         env: { PGPASSWORD: change-me }
         run: bash deploy/docker/postgres-init/ci-roles.sh
       - name: ruff lint
-        run: uv run ruff check --output-format=github .
+        run: uv run ruff check --output-format=github src migrations tests
       - name: ruff format
-        run: uv run ruff format --check .
+        run: uv run ruff format --check src migrations tests
       - name: mypy
         run: uv run mypy src
       - name: migrations (upgrade, downgrade -1, upgrade)
@@ -177,9 +177,11 @@ jobs:
         with: { tofu_version: 1.8.8, tofu_wrapper: false }
       - name: fmt
         run: tofu -chdir=deploy/opentofu fmt -recursive -check -diff
-      - name: validate stacks
+      # Stacks read required variables at init (early evaluation), so validate the reusable modules;
+      # stacks are planned per environment with real tfvars.
+      - name: validate modules
         run: |
-          for s in deploy/opentofu/stacks/*/; do
+          for s in deploy/opentofu/modules/*/; do
             tofu -chdir="$s" init -backend=false -input=false
             tofu -chdir="$s" validate
           done

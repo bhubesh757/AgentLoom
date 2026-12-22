@@ -49,19 +49,29 @@ pub enum LookupError {
 
 #[derive(Debug, PartialEq)]
 pub enum FireOutcome {
-    Fired { run_id: String, deduplicated: bool },
+    Fired {
+        run_id: String,
+        deduplicated: bool,
+    },
     /// The trigger is gone or disabled on the API side.
     NotFound,
     /// The API refused for a reason retrying won't fix (409 flow not published, 422, ...).
-    Rejected { status: u16, body: String },
-    RateLimited { retry_after_s: u64 },
+    Rejected {
+        status: u16,
+        body: String,
+    },
+    RateLimited {
+        retry_after_s: u64,
+    },
     /// Retries used up (5xx / connect errors / timeouts), or the API answered nonsense.
     Failed(String),
 }
 
 #[derive(Debug, PartialEq)]
 pub enum AuthOutcome {
-    Allowed { terminal: bool },
+    Allowed {
+        terminal: bool,
+    },
     /// Pass the API's answer through unchanged.
     Denied {
         status: u16,
@@ -169,7 +179,9 @@ impl ApiClient {
                 .await
                 .map_err(|e| LookupError::Unavailable(format!("bad trigger body: {e}"))),
             404 => Err(LookupError::NotFound),
-            s => Err(LookupError::Unavailable(format!("trigger lookup: HTTP {s}"))),
+            s => Err(LookupError::Unavailable(format!(
+                "trigger lookup: HTTP {s}"
+            ))),
         }
     }
 
@@ -255,7 +267,13 @@ impl ApiClient {
                 }
                 500..=599 => {
                     last_err = format!("fire attempt {}: HTTP {status}", attempt + 1);
-                    warn!(trigger_id, request_id, status, attempt = attempt + 1, "fire got 5xx, will retry");
+                    warn!(
+                        trigger_id,
+                        request_id,
+                        status,
+                        attempt = attempt + 1,
+                        "fire got 5xx, will retry"
+                    );
                 }
                 _ => {
                     let body = resp.text().await.unwrap_or_default();
@@ -352,10 +370,23 @@ mod tests {
 
     #[test]
     fn terminal_states_match_contract_v2() {
-        for s in ["succeeded", "failed", "blocked", "cancelled", "timed_out", "budget_exceeded"] {
+        for s in [
+            "succeeded",
+            "failed",
+            "blocked",
+            "cancelled",
+            "timed_out",
+            "budget_exceeded",
+        ] {
             assert!(is_terminal(s), "{s}");
         }
-        for s in ["queued", "running", "waiting_approval", "waiting_provider", ""] {
+        for s in [
+            "queued",
+            "running",
+            "waiting_approval",
+            "waiting_provider",
+            "",
+        ] {
             assert!(!is_terminal(s), "{s}");
         }
     }

@@ -57,12 +57,16 @@ return 0
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Claim {
-    Claimed { remaining: u64 },
+    Claimed {
+        remaining: u64,
+    },
     /// The first delivery already produced this run.
     Duplicate(String),
     /// The first delivery is still in flight (no run id yet).
     Pending,
-    Limited { retry_after_ms: u64 },
+    Limited {
+        retry_after_ms: u64,
+    },
 }
 
 pub struct Keys {
@@ -164,8 +168,14 @@ impl Store {
         let mut b = self.open_until.lock().expect("breaker lock");
         match &res {
             // A script/command error is an answer, so Valkey is up.
-            Err(e) if e.is_io_error() || e.is_timeout() || e.is_connection_dropped()
-                || e.is_connection_refusal() => *b = Some(Instant::now() + self.cooldown),
+            Err(e)
+                if e.is_io_error()
+                    || e.is_timeout()
+                    || e.is_connection_dropped()
+                    || e.is_connection_refusal() =>
+            {
+                *b = Some(Instant::now() + self.cooldown)
+            }
             _ => *b = None,
         }
         res

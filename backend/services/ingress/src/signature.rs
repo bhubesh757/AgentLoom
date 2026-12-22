@@ -53,7 +53,10 @@ pub fn verify(
         return Err(SigError::Malformed);
     }
     let ts: i64 = ts.parse().map_err(|_| SigError::Malformed)?;
-    let hex_sig = sig.trim().strip_prefix("sha256=").ok_or(SigError::Malformed)?;
+    let hex_sig = sig
+        .trim()
+        .strip_prefix("sha256=")
+        .ok_or(SigError::Malformed)?;
     let mut given = [0u8; 32];
     hex::decode_to_slice(hex_sig, &mut given).map_err(|_| SigError::Malformed)?;
     // Skew first: cheap, and a stale request is refused whatever its MAC.
@@ -111,51 +114,99 @@ mod tests {
         assert_eq!(s.len(), 7 + 64);
         let mut m = HmacSha256::new_from_slice(SECRET).unwrap();
         m.update(b"1766400000.{\"a\":1}");
-        assert_eq!(s, format!("sha256={}", hex::encode(m.finalize().into_bytes())));
+        assert_eq!(
+            s,
+            format!("sha256={}", hex::encode(m.finalize().into_bytes()))
+        );
     }
 
     #[test]
     fn valid_signature_passes() {
         let body = br#"{"event":"push"}"#;
         let sig = sign(SECRET, NOW, body);
-        assert_eq!(verify(SECRET, Some(&sig), Some("1766400000"), body, NOW + 10, 300), Ok(()));
+        assert_eq!(
+            verify(SECRET, Some(&sig), Some("1766400000"), body, NOW + 10, 300),
+            Ok(())
+        );
         // Upper-case hex is accepted too.
         let upper = format!("sha256={}", sig[7..].to_ascii_uppercase());
-        assert_eq!(verify(SECRET, Some(&upper), Some("1766400000"), body, NOW, 300), Ok(()));
+        assert_eq!(
+            verify(SECRET, Some(&upper), Some("1766400000"), body, NOW, 300),
+            Ok(())
+        );
     }
 
     #[test]
     fn tampered_body_or_wrong_secret_fails() {
         let sig = sign(SECRET, NOW, b"hello");
-        assert_eq!(verify(SECRET, Some(&sig), Some("1766400000"), b"hellO", NOW, 300), Err(SigError::Mismatch));
-        assert_eq!(verify(b"other", Some(&sig), Some("1766400000"), b"hello", NOW, 300), Err(SigError::Mismatch));
+        assert_eq!(
+            verify(SECRET, Some(&sig), Some("1766400000"), b"hellO", NOW, 300),
+            Err(SigError::Mismatch)
+        );
+        assert_eq!(
+            verify(b"other", Some(&sig), Some("1766400000"), b"hello", NOW, 300),
+            Err(SigError::Mismatch)
+        );
     }
 
     #[test]
     fn timestamp_is_part_of_the_mac() {
         let sig = sign(SECRET, NOW, b"hello");
         // Same body, fresh timestamp: a replay with a rewritten timestamp must fail.
-        assert_eq!(verify(SECRET, Some(&sig), Some("1766400100"), b"hello", NOW + 100, 300), Err(SigError::Mismatch));
+        assert_eq!(
+            verify(
+                SECRET,
+                Some(&sig),
+                Some("1766400100"),
+                b"hello",
+                NOW + 100,
+                300
+            ),
+            Err(SigError::Mismatch)
+        );
     }
 
     #[test]
     fn skew_is_checked_both_ways() {
         let sig = sign(SECRET, NOW, b"x");
-        assert_eq!(verify(SECRET, Some(&sig), Some("1766400000"), b"x", NOW + 300, 300), Ok(()));
-        assert_eq!(verify(SECRET, Some(&sig), Some("1766400000"), b"x", NOW + 301, 300), Err(SigError::Stale));
-        assert_eq!(verify(SECRET, Some(&sig), Some("1766400000"), b"x", NOW - 301, 300), Err(SigError::Stale));
+        assert_eq!(
+            verify(SECRET, Some(&sig), Some("1766400000"), b"x", NOW + 300, 300),
+            Ok(())
+        );
+        assert_eq!(
+            verify(SECRET, Some(&sig), Some("1766400000"), b"x", NOW + 301, 300),
+            Err(SigError::Stale)
+        );
+        assert_eq!(
+            verify(SECRET, Some(&sig), Some("1766400000"), b"x", NOW - 301, 300),
+            Err(SigError::Stale)
+        );
     }
 
     #[test]
     fn missing_and_malformed_headers() {
         let sig = sign(SECRET, NOW, b"x");
-        assert_eq!(verify(SECRET, None, Some("1766400000"), b"x", NOW, 300), Err(SigError::Missing));
-        assert_eq!(verify(SECRET, Some(&sig), None, b"x", NOW, 300), Err(SigError::Missing));
+        assert_eq!(
+            verify(SECRET, None, Some("1766400000"), b"x", NOW, 300),
+            Err(SigError::Missing)
+        );
+        assert_eq!(
+            verify(SECRET, Some(&sig), None, b"x", NOW, 300),
+            Err(SigError::Missing)
+        );
         for bad in ["md5=abcd", "sha256=zz", "sha256=", "abc", "sha256=abcd"] {
-            assert_eq!(verify(SECRET, Some(bad), Some("1766400000"), b"x", NOW, 300), Err(SigError::Malformed), "{bad}");
+            assert_eq!(
+                verify(SECRET, Some(bad), Some("1766400000"), b"x", NOW, 300),
+                Err(SigError::Malformed),
+                "{bad}"
+            );
         }
         for bad in ["", "abc", "1.5", "-", "99999999999999999999999"] {
-            assert_eq!(verify(SECRET, Some(&sig), Some(bad), b"x", NOW, 300), Err(SigError::Malformed), "{bad}");
+            assert_eq!(
+                verify(SECRET, Some(&sig), Some(bad), b"x", NOW, 300),
+                Err(SigError::Malformed),
+                "{bad}"
+            );
         }
     }
 
@@ -166,7 +217,11 @@ mod tests {
         assert_eq!(a, b, "delivery id wins over body and time");
         assert_eq!(a.len(), 64);
         assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
-        assert_ne!(a, dedupe_key("t2", Some("d-1"), b"body-a", NOW, 900), "scoped per trigger");
+        assert_ne!(
+            a,
+            dedupe_key("t2", Some("d-1"), b"body-a", NOW, 900),
+            "scoped per trigger"
+        );
         assert_ne!(a, dedupe_key("t1", Some("d-2"), b"body-a", NOW, 900));
     }
 
@@ -175,7 +230,11 @@ mod tests {
         let base = NOW - NOW % 900;
         let a = dedupe_key("t1", None, b"same", base, 900);
         assert_eq!(a, dedupe_key("t1", None, b"same", base + 899, 900));
-        assert_ne!(a, dedupe_key("t1", None, b"same", base + 900, 900), "new window, new key");
+        assert_ne!(
+            a,
+            dedupe_key("t1", None, b"same", base + 900, 900),
+            "new window, new key"
+        );
         assert_ne!(a, dedupe_key("t1", None, b"other", base, 900));
         // Blank delivery header behaves as absent.
         assert_eq!(a, dedupe_key("t1", Some("  "), b"same", base, 900));

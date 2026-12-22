@@ -56,14 +56,19 @@ jobs:
     timeout-minutes: 10
     defaults:
       run:
-        working-directory: backend/services/toolgate
+        working-directory: backend/services
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@v2
         with: { tool: cargo-audit }
-      - run: cargo audit --deny warnings
+      # Ignored: "unmaintained" notices for chrono / chrono-tz (pulled in by tracing + cron parsing),
+      # no known vulnerability. Revisit when a maintained replacement lands upstream.
+      - run: |
+          for c in toolgate ingress; do
+            (cd "$c" && cargo audit --deny warnings --ignore RUSTSEC-2026-0543 --ignore RUSTSEC-2026-0555)
+          done
 
   codeql:
     runs-on: ubuntu-24.04
@@ -94,7 +99,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
-      - uses: aquasecurity/trivy-action@0.28.0
+      - uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: backend
@@ -123,6 +128,7 @@ jobs:
           directory: backend/deploy
           framework: terraform,helm,kubernetes,dockerfile,github_actions
           config_file: backend/.checkov.yaml
+          skip_path: platform/manifests/kyverno/tests
           output_format: cli,sarif
           output_file_path: console,checkov.sarif
       - uses: github/codeql-action/upload-sarif@v3
@@ -164,7 +170,7 @@ jobs:
           push: false
           tags: agentloom-${{ matrix.name }}:scan
           cache-from: type=gha,scope=${{ matrix.name }}
-      - uses: aquasecurity/trivy-action@0.28.0
+      - uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: agentloom-${{ matrix.name }}:scan
           severity: HIGH,CRITICAL

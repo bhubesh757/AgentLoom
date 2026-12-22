@@ -273,11 +273,18 @@ mod tests {
 
     #[test]
     fn event_kind_comes_from_type_field() {
-        let e = Event::from_entry(StreamId::ZERO, r#"{"type":"done","status":"succeeded"}"#.into());
+        let e = Event::from_entry(
+            StreamId::ZERO,
+            r#"{"type":"done","status":"succeeded"}"#.into(),
+        );
         assert_eq!(e.kind, "done");
         assert!(e.is_done());
         for bad in ["not json", r#"{"type":5}"#, r#"{"type":"a\nb"}"#, "{}"] {
-            assert_eq!(Event::from_entry(StreamId::ZERO, bad.into()).kind, "message", "{bad}");
+            assert_eq!(
+                Event::from_entry(StreamId::ZERO, bad.into()).kind,
+                "message",
+                "{bad}"
+            );
         }
     }
 }

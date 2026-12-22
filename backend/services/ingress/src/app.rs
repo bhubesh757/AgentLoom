@@ -61,8 +61,7 @@ impl AppState {
     pub fn new(cfg: Config) -> Result<Arc<Self>, String> {
         let metrics = Arc::new(Metrics::new());
         let store = Arc::new(
-            Store::new(&cfg.redis_url, cfg.sse_block)
-                .map_err(|e| format!("ING_REDIS_URL: {e}"))?,
+            Store::new(&cfg.redis_url, cfg.sse_block).map_err(|e| format!("ING_REDIS_URL: {e}"))?,
         );
         let shutdown = CancellationToken::new();
         let hubs = Hubs::new(
@@ -390,7 +389,10 @@ async fn webhook(
         .await
     {
         Ok(Some(first)) if first != dedupe_key => {
-            info!(trigger_id, request_id, "signed request replayed with another delivery id");
+            info!(
+                trigger_id,
+                request_id, "signed request replayed with another delivery id"
+            );
             dedupe_key = first;
         }
         Ok(_) => {}
@@ -527,7 +529,10 @@ async fn webhook(
                     "the platform refused this payload",
                 ),
                 _ => {
-                    error!(trigger_id, status, "API refused ingress (check ING_SERVICE_TOKEN)");
+                    error!(
+                        trigger_id,
+                        status, "API refused ingress (check ING_SERVICE_TOKEN)"
+                    );
                     err(
                         StatusCode::BAD_GATEWAY,
                         "upstream_error",
@@ -626,8 +631,7 @@ async fn run_events(
             }
         },
     };
-    let Some(auth) = header_str(&headers, "authorization").filter(|a| !a.trim().is_empty())
-    else {
+    let Some(auth) = header_str(&headers, "authorization").filter(|a| !a.trim().is_empty()) else {
         let mut r = err(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
@@ -656,7 +660,12 @@ async fn run_events(
     } else {
         match st
             .api
-            .authorize_run(&run_id, auth, &request_id, header_str(&headers, "traceparent"))
+            .authorize_run(
+                &run_id,
+                auth,
+                &request_id,
+                header_str(&headers, "traceparent"),
+            )
             .await
         {
             AuthOutcome::Allowed { terminal } => {
@@ -744,7 +753,10 @@ async fn catch_up(st: &AppState, key: &str, last: &mut StreamId, tx: &SseTx) -> 
         let page = match st.store.range_after(key, *last, PAGE).await {
             Ok(p) => p,
             Err(e) => {
-                st.metrics.valkey_errors.with_label_values(&["xrange"]).inc();
+                st.metrics
+                    .valkey_errors
+                    .with_label_values(&["xrange"])
+                    .inc();
                 warn!(stream = key, error = %e, "history read failed; continuing with live events");
                 return Step::Continue;
             }
@@ -820,7 +832,11 @@ async fn pump(
             }
             Err(broadcast::error::RecvError::Lagged(n)) => {
                 st.metrics.sse_lagged.inc();
-                debug!(run_id, skipped = n, "subscriber lagged, catching up from Valkey");
+                debug!(
+                    run_id,
+                    skipped = n,
+                    "subscriber lagged, catching up from Valkey"
+                );
                 if let Step::Stop = catch_up(&st, &key, &mut last, &tx).await {
                     return;
                 }
