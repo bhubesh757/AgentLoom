@@ -4,7 +4,8 @@ export PYTHONPYCACHEPREFIX ?= /tmp/agentloom/pycache
 UV ?= uv
 RUN := $(UV) run --frozen
 
-.PHONY: sync lint fmt typecheck test test-unit test-integration migrate db-up db-down run-api check
+.PHONY: sync lint fmt typecheck test test-unit test-integration migrate db-up db-down run-api check \
+        secrets up up-obs up-full down status logs clean kind-up kind-down validate-deploy
 
 sync:            ## install locked deps (incl. dev)
 	$(UV) sync --frozen
@@ -42,3 +43,38 @@ run-api:         ## dev server on :8080 (needs AL_DATABASE_URL, AL_REDIS_URL)
 	$(RUN) uvicorn agentloom.api.main:app --host 0.0.0.0 --port 8080 --reload --app-dir src
 
 check: lint typecheck test
+
+# ---------- run the whole product (Docker Compose; docs/deploy/local-compose.md) ----------
+secrets:         ## generate .env with random secrets (once; --force to regenerate)
+	bash scripts/gen-secrets.sh
+
+up:              ## build + start everything, wait for health, print URLs (web http://localhost:8088)
+	bash scripts/up.sh
+
+up-obs:          ## up + Prometheus/Grafana/Loki/Tempo and tracing
+	bash scripts/up.sh --with observability
+
+up-full:         ## up + keycloak, observability, ollama, Langfuse, GlitchTip
+	bash scripts/up.sh --with full
+
+down:            ## stop (keeps data)
+	bash scripts/up.sh down
+
+status:
+	bash scripts/up.sh status
+
+logs:            ## follow logs of every service
+	bash scripts/up.sh logs
+
+clean:           ## stop and DELETE the data volumes
+	bash scripts/up.sh clean
+
+# ---------- Kubernetes ----------
+kind-up:         ## local Kubernetes: kind cluster + images + helm install (docs/deploy/kind.md)
+	bash scripts/kind-up.sh
+
+kind-down:
+	bash scripts/kind-up.sh down
+
+validate-deploy: ## helm lint + kubeconform for every profile, compose config, shellcheck
+	bash deploy/scripts/validate-deploy.sh

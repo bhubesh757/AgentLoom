@@ -1,0 +1,4 @@
+# /etc/cron.d/agentloom-backup (installed by deploy/vps/install.sh). 20:30 UTC = 02:00 IST every night.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+30 20 * * * root /opt/agentloom/deploy/vps/backup.sh >> /var/log/agentloom-backup.log 2>&1

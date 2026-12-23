@@ -1,0 +1,194 @@
+# Render Blueprint for AgentLoom (docs/deploy/render.md). Render reads this file from the repo root.
+# Render > New > Blueprint > pick the repo. Values marked `sync: false` are asked for in the dashboard.
+#
+# Layout:  web (public, nginx)          -> browser UI
+#          api (public)                 -> REST + SSE; runs `alembic upgrade head` before each deploy
+#          ingress (public, Rust)       -> signed webhooks /hooks/<id> + live run events (needs a public URL)
+#          mcp (public)                 -> MCP server for Claude/IDEs
+#          worker (background worker)   -> LangGraph run engine
+#          toolgate (private service)   -> Rust tool gateway, reachable only inside Render's network
+#          agentloom-db (Postgres 16) + agentloom-kv (Key Value = Valkey/Redis protocol, internal only)
+# What Render does not give you (see docs/deploy/render.md "Limits"): NetworkPolicies, KEDA autoscaling on
+# queue lag, self-hosted Keycloak/observability out of the box, region choice limited to Render's regions.
+
+envVarGroups:
+  - name: agentloom-shared
+    envVars:
+      - key: AL_ENV
+        value: prod
+      - key: AL_AUTH_MODE
+        value: oidc
+      - key: AL_LLM_DEFAULT_PROVIDER
+        value: mock                  # openai_compatible + AL_LLM_BASE_URL/AL_LLM_MODEL for a real model
+      - key: AL_LLM_FALLBACK_PROVIDERS
+        value: mock
+      - key: AL_OIDC_AUDIENCE
+        value: agentloom-api
+      - key: AL_OIDC_TENANT_CLAIM
+        value: tenant_id
+      - key: AL_OIDC_ISSUER          # e.g. https://auth.yourdomain.com/realms/agentloom (Keycloak)
+        sync: false
+      - key: AL_OIDC_JWKS_URL        # <issuer>/protocol/openid-connect/certs
+        sync: false
+      - key: AL_CORS_ORIGINS         # the web service's URL, e.g. https://agentloom-web.onrender.com
+        sync: false
+  - name: agentloom-secrets
+    envVars:
+      - key: AL_APP_DB_PASSWORD      # password of the non-owner role agentloom_app (RLS role separation)
+        generateValue: true          # Render generates a random 256-bit value once
+
+services:
+  - type: web
+    name: agentloom-api
+    runtime: docker
+    dockerfilePath: ./backend/deploy/docker/Dockerfile.python
+    dockerContext: ./backend
+    plan: starter
+    healthCheckPath: /healthz
+    preDeployCommand: paas-env alembic upgrade head
+    dockerCommand: paas-env uvicorn agentloom.api.main:app --host 0.0.0.0 --port 8080 --proxy-headers --no-server-header
+    envVars:
+      - fromGroup: agentloom-shared
+      - fromGroup: agentloom-secrets
+      - key: PORT
+        value: "8080"
+      - key: AL_SERVICE_NAME
+        value: agentloom-api
+      - key: FORWARDED_ALLOW_IPS     # uvicorn: trust X-Forwarded-* from Render's proxy
+        value: "*"
+      - key: AL_INTERNAL_TOKEN       # = ingress's generated ING_SERVICE_TOKEN
+        fromService: { type: web, name: agentloom-ingress, envVarKey: ING_SERVICE_TOKEN }
+      - key: PAAS_DATABASE_URL
+        fromDatabase: { name: agentloom-db, property: connectionString }
+      - key: AL_REDIS_URL
+        fromService: { type: keyvalue, name: agentloom-kv, property: connectionString }
+      - key: TOOLGATE_HOSTPORT
+        fromService: { type: pserv, name: agentloom-toolgate, property: hostport }
+      - key: AL_TOOLGATE_TOKEN       # = toolgate's generated TG_SERVICE_TOKEN
+        fromService: { type: pserv, name: agentloom-toolgate, envVarKey: TG_SERVICE_TOKEN }
+
+  - type: worker
+    name: agentloom-worker
+    runtime: docker
+    dockerfilePath: ./backend/deploy/docker/Dockerfile.python
+    dockerContext: ./backend
+    plan: starter
+    dockerCommand: paas-env python -m agentloom.worker
+    envVars:
+      - fromGroup: agentloom-shared
+      - fromGroup: agentloom-secrets
+      - key: AL_SERVICE_NAME
+        value: agentloom-worker
+      - key: AL_WORKER_LANE      # one worker reads al:runs (lane routing off)
+        value: all
+      - key: PAAS_DATABASE_URL
+        fromDatabase: { name: agentloom-db, property: connectionString }
+      - key: AL_REDIS_URL
+        fromService: { type: keyvalue, name: agentloom-kv, property: connectionString }
+      - key: TOOLGATE_HOSTPORT
+        fromService: { type: pserv, name: agentloom-toolgate, property: hostport }
+      - key: AL_TOOLGATE_TOKEN       # = toolgate's generated TG_SERVICE_TOKEN
+        fromService: { type: pserv, name: agentloom-toolgate, envVarKey: TG_SERVICE_TOKEN }
+
+  - type: web
+    name: agentloom-mcp
+    runtime: docker
+    dockerfilePath: ./backend/deploy/docker/Dockerfile.python
+    dockerContext: ./backend
+    plan: starter
+    healthCheckPath: /healthz
+    dockerCommand: paas-env uvicorn agentloom.mcp_server.main:app --host 0.0.0.0 --port 8081 --no-server-header
+    envVars:
+      - fromGroup: agentloom-shared
+      - fromGroup: agentloom-secrets
+      - key: PORT
+        value: "8081"
+      - key: AL_SERVICE_NAME
+        value: agentloom-mcp
+      - key: PAAS_DATABASE_URL
+        fromDatabase: { name: agentloom-db, property: connectionString }
+      - key: AL_REDIS_URL
+        fromService: { type: keyvalue, name: agentloom-kv, property: connectionString }
+      - key: TOOLGATE_HOSTPORT
+        fromService: { type: pserv, name: agentloom-toolgate, property: hostport }
+      - key: AL_TOOLGATE_TOKEN       # = toolgate's generated TG_SERVICE_TOKEN
+        fromService: { type: pserv, name: agentloom-toolgate, envVarKey: TG_SERVICE_TOKEN }
+
+  - type: pserv
+    name: agentloom-toolgate
+    runtime: docker
+    dockerfilePath: ./backend/services/toolgate/Dockerfile
+    dockerContext: ./backend/services/toolgate
+    plan: starter
+    envVars:
+      - key: PORT
+        value: "8090"
+      - key: TG_PORT
+        value: "8090"
+      - key: TG_LOG_FORMAT
+        value: json
+      - key: TG_HTTP_ALLOWLIST     # hosts the web-http-get tool may call; empty = none
+        value: ""
+      - key: TG_SERVICE_TOKEN      # generated here; api/worker/mcp read it as AL_TOOLGATE_TOKEN
+        generateValue: true
+
+  # Public: webhooks and browsers must reach it. Distroless image (no shell), so its URLs are plain values.
+  - type: web
+    name: agentloom-ingress
+    runtime: docker
+    dockerfilePath: ./backend/services/ingress/Dockerfile
+    dockerContext: ./backend/services/ingress
+    plan: starter
+    healthCheckPath: /healthz
+    envVars:
+      - key: PORT
+        value: "8070"
+      - key: ING_PORT
+        value: "8070"
+      - key: ING_LOG_FORMAT
+        value: json
+      - key: ING_API_URL           # the api's internal address: http://<api host>:8080 (api > Connect > Internal)
+        sync: false
+      - key: ING_SERVICE_TOKEN     # generated here; the api reads it as AL_INTERNAL_TOKEN
+        generateValue: true
+      - key: ING_CORS_ORIGINS      # the web service's URL
+        sync: false
+      - key: ING_REDIS_URL
+        fromService: { type: keyvalue, name: agentloom-kv, property: connectionString }
+
+  - type: web
+    name: agentloom-web
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: starter
+    healthCheckPath: /healthz
+    envVars:
+      - key: PORT
+        value: "8088"
+      - key: AL_WEB_AUTH_MODE
+        value: oidc
+      - key: AL_WEB_OIDC_CLIENT_ID
+        value: agentloom-web
+      - key: AL_WEB_API_URL        # https://agentloom-api.onrender.com (the api's public URL)
+        sync: false
+      - key: AL_WEB_INGRESS_URL    # https://agentloom-ingress.onrender.com
+        sync: false
+      - key: AL_WEB_MCP_URL        # https://agentloom-mcp.onrender.com/mcp
+        sync: false
+      - key: AL_WEB_OIDC_ISSUER    # same as AL_OIDC_ISSUER
+        sync: false
+
+  - type: keyvalue
+    name: agentloom-kv
+    plan: starter
+    maxmemoryPolicy: noeviction    # run streams must never be evicted
+    ipAllowList: []                # internal connections only
+
+databases:
+  - name: agentloom-db
+    databaseName: agentloom
+    user: agentloom
+    plan: basic-256mb
+    postgresMajorVersion: "16"
+    ipAllowList: []                # internal connections only

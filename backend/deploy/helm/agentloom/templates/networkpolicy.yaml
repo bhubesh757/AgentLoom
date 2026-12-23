@@ -84,18 +84,8 @@ spec:
       - { key: app.kubernetes.io/component, operator: In, values: [{{ join ", " $python }}] }
   policyTypes: [Egress]
   egress:
-    - to:
-        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $d.postgres.namespace }} } }
-          podSelector: { matchLabels: { cnpg.io/cluster: {{ $d.postgres.clusterName }} } }
-        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $d.postgres.namespace }} } }
-          podSelector: { matchLabels: { cnpg.io/poolerName: {{ $d.postgres.poolerName }} } }
-      ports: [{ port: 5432, protocol: TCP }]
-    - to:
-        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $d.valkey.namespace }} } }
-          podSelector:
-            matchExpressions:
-              - { key: app.kubernetes.io/name, operator: In, values: [{{ join ", " $d.valkey.podNames }}] }
-      ports: [{ port: {{ $d.valkey.port }}, protocol: TCP }]
+    {{- include "agentloom.npPostgres" . | nindent 4 }}
+    {{- include "agentloom.npValkey" . | nindent 4 }}
     - to:
         - podSelector:
             matchLabels:
@@ -157,12 +147,7 @@ spec:
               {{- $sel | nindent 14 }}
               app.kubernetes.io/component: api
       ports: [{ port: {{ .Values.components.api.port }}, protocol: TCP }]
-    - to:
-        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $d.valkey.namespace }} } }
-          podSelector:
-            matchExpressions:
-              - { key: app.kubernetes.io/name, operator: In, values: [{{ join ", " $d.valkey.podNames }}] }
-      ports: [{ port: {{ $d.valkey.port }}, protocol: TCP }]
+    {{- include "agentloom.npValkey" . | nindent 4 }}
 ---
 # 7) api also accepts the Rust ingress (/internal/v1/*, never routed by the gateway)
 apiVersion: networking.k8s.io/v1
@@ -183,6 +168,54 @@ spec:
               {{- $sel | nindent 14 }}
               app.kubernetes.io/component: ingress
       ports: [{ port: {{ .Values.components.api.port }}, protocol: TCP }]
+{{- if eq .Values.postgres.mode "bundled" }}
+---
+# 7b) bundled Postgres accepts the Python pods (api, mcp, migrate, worker lanes) only
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-postgres-ingress
+  labels: {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- $sel | nindent 6 }}
+      app.kubernetes.io/component: postgres
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}] }
+              - { key: app.kubernetes.io/component, operator: In, values: [{{ join ", " $python }}] }
+        {{- if .Values.postgres.bundled.extraDatabases }}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $d.keycloak.namespace }} } }
+        {{- end }}
+      ports: [{ port: 5432, protocol: TCP }]
+{{- end }}
+{{- if eq .Values.valkey.mode "bundled" }}
+---
+# 7c) bundled Valkey accepts the Python pods, the Rust ingress and the KEDA operator
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-valkey-ingress
+  labels: {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- $sel | nindent 6 }}
+      app.kubernetes.io/component: valkey
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}] }
+              - { key: app.kubernetes.io/component, operator: In, values: [{{ join ", " (append $python "ingress") }}] }
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $np.kedaNamespace }} } }
+      ports: [{ port: 6379, protocol: TCP }]
+{{- end }}
 {{- if not $np.ciliumFqdn.enabled }}
 ---
 # 8) Public HTTPS egress (443 only, never private ranges) for toolgate (allowlisted tools in the app)
@@ -196,7 +229,7 @@ spec:
   podSelector:
     matchExpressions:
       - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}] }
-      - { key: app.kubernetes.io/component, operator: In, values: [{{ join ", " (prepend $workers "toolgate") }}] }
+      - { key: app.kubernetes.io/component, operator: In, values: [{{ join ", " (concat (prepend $workers "toolgate") (ternary (list "api" "mcp") (list) $np.publicHttpsEgressForApi)) }}] }
   policyTypes: [Egress]
   egress:
     - to:

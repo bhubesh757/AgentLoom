@@ -130,6 +130,33 @@ impl Store {
         )
     }
 
+    /// Like [`Store::new`], trusting `ca_pem` (PEM bytes) for a `rediss://` server certificate.
+    pub fn with_ca(
+        redis_url: &str,
+        sse_block: Duration,
+        ca_pem: Option<Vec<u8>>,
+    ) -> RedisResult<Self> {
+        let mut s = Self::new(redis_url, sse_block)?;
+        if let Some(root_cert) = ca_pem {
+            s.client = Client::build_with_tls(
+                redis_url,
+                redis::TlsCertificates {
+                    client_tls: None,
+                    root_cert: Some(root_cert),
+                },
+            )?;
+        }
+        Ok(s)
+    }
+
+    /// True when the connection is TLS (`rediss://`).
+    pub fn is_tls(&self) -> bool {
+        matches!(
+            self.client.get_connection_info().addr,
+            redis::ConnectionAddr::TcpTls { .. }
+        )
+    }
+
     pub fn with_timeouts(
         redis_url: &str,
         sse_block: Duration,

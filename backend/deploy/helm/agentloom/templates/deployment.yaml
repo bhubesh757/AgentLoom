@@ -1,5 +1,5 @@
 {{- range $name, $c := (include "agentloom.components" . | fromYaml) }}
-{{- if not (and (eq $name "api") $.Values.rollouts.enabled) }}
+{{- if not (and (eq $name "api") (include "agentloom.rolloutsOn" $)) }}
 {{- $ctx := dict "root" $ "name" $name "c" $c }}
 ---
 apiVersion: apps/v1

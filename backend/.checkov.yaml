@@ -18,3 +18,4 @@ skip-check:
   - CKV_K8S_15    # pullPolicy Always: tags are immutable (sha-*/semver) and digests are pinned on deploy
   - CKV_K8S_9     # readiness on worker: worker takes no traffic (Redis consumer); liveness + startup are set
   - CKV_GHA_7     # workflow_dispatch input in deploy.yml: rollback sha for a deploy job, not a build input
+  - CKV_K8S_40    # high UID: web (nginx-unprivileged 101) and the bundled Postgres/Valkey (999) keep their images' own non-root users; never root, all other pods use 10001/65532

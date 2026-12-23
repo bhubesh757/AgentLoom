@@ -249,6 +249,13 @@ async def charge(tenant_id: uuid.UUID, run_id: uuid.UUID, tokens_in: int, tokens
         )
 
 
+async def lease_active(tenant_id: uuid.UUID, run_id: uuid.UUID) -> bool:
+    """True while some worker holds an unexpired lease on the run (it is executing a step)."""
+    async with tenant_session(tenant_id) as db:
+        exp = (await db.execute(select(Run.lease_expires_at).where(Run.id == run_id))).scalar_one_or_none()
+        return exp is not None and exp > _now()
+
+
 async def run_status(tenant_id: uuid.UUID, run_id: uuid.UUID) -> str | None:
     async with tenant_session(tenant_id) as db:
         return (await db.execute(select(Run.status).where(Run.id == run_id))).scalar_one_or_none()

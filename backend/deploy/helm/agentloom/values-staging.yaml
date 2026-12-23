@@ -2,8 +2,13 @@
 # deploy.yml bumps image.*.tag on every merge to main.
 global:
   env: staging
+  # REQUIRED: replace with your real domain (placeholders are refused at install time).
+  # Hosts become app./api./mcp./auth.<domain>.
   domain: staging.agentloom.example.com
-  imagePullSecrets: [{ name: harbor-pull }]
+  # Same registry CI pushes to (GitHub variable REGISTRY). Self-hosted: harbor.<domain>/agentloom
+  # with imagePullSecrets: [{ name: harbor-pull }] (robot account synced by External Secrets).
+  imageRegistry: ghcr.io/bhubesh757/agentloom
+  imagePullSecrets: []
 
 image:
   python:
@@ -17,19 +22,15 @@ image:
 
 config:
   authMode: oidc
-  oidcIssuer: "https://auth.staging.agentloom.example.com/realms/agentloom"
   oidcAudience: "agentloom-api"
-  corsOrigins: "https://app.staging.agentloom.example.com,https://bhubesh757.github.io"
+  # "" = https://app.<domain>. Extra origin: the GitHub Pages demo of the front end.
+  corsOrigins: "https://app.staging.agentloom.example.com,https://bhubesh757.github.io"   # REQUIRED: match your domain
   llm:
     defaultProvider: openai_compatible      # in-cluster Ollama (CPU)
     baseUrl: "http://ollama.llm.svc:11434/v1"
     model: "qwen2.5:3b-instruct"
   toolgate:
     httpAllowlist: "api.github.com,httpbin.org"
-  web:
-    apiUrl: "https://api.staging.agentloom.example.com"
-    ingressUrl: "https://api.staging.agentloom.example.com"
-    oidcIssuer: "https://auth.staging.agentloom.example.com/realms/agentloom"
 
 externalSecrets:
   remoteKey: staging/agentloom/app
@@ -69,8 +70,3 @@ worker:
 rollouts:
   enabled: false
 
-gateway:
-  hosts:
-    app: app.staging.agentloom.example.com
-    api: api.staging.agentloom.example.com
-    mcp: mcp.staging.agentloom.example.com

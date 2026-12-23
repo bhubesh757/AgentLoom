@@ -30,4 +30,5 @@ ENV TG_PORT=8090 \
 EXPOSE 8090
 USER nonroot:nonroot
 # Kubernetes probes use /healthz and /readyz; no Docker HEALTHCHECK (distroless has no shell/curl).
+# checkov:skip=CKV_DOCKER_2:distroless image has no shell or curl; Kubernetes httpGet probes /healthz and /readyz
 ENTRYPOINT ["/usr/local/bin/toolgate"]

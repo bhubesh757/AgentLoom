@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1.7
-# ingress image: cargo-chef for dependency caching, distroless non-root runtime.
+# ingress image (Rust): signed webhooks + SSE fan-out. cargo-chef for dependency caching,
+# distroless non-root runtime (same pattern as services/toolgate).
 # Build:  docker build -t agentloom/ingress:dev services/ingress
 # OTLP:   docker build --build-arg FEATURES=otel -t agentloom/ingress:dev services/ingress
 
@@ -24,10 +25,14 @@ RUN cargo build --release --locked --bin ingress ${FEATURES:+--features $FEATURE
 
 # glibc distroless (reqwest uses rustls, no OpenSSL needed). Runs as uid 65532.
 FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
+LABEL org.opencontainers.image.title="agentloom-ingress" \
+      org.opencontainers.image.description="AgentLoom Rust ingress: webhooks (HMAC, dedupe, rate limit) + SSE fan-out" \
+      org.opencontainers.image.source="https://github.com/bhubesh757/AgentLoom"
 COPY --from=builder /ingress /usr/local/bin/ingress
 ENV ING_PORT=8070 \
     ING_LOG_FORMAT=json
 EXPOSE 8070
 USER nonroot:nonroot
 # Kubernetes probes use /healthz and /readyz; no Docker HEALTHCHECK (distroless has no shell/curl).
+# checkov:skip=CKV_DOCKER_2:distroless image has no shell or curl; Kubernetes httpGet probes /healthz and /readyz
 ENTRYPOINT ["/usr/local/bin/ingress"]

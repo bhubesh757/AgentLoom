@@ -192,3 +192,47 @@ async def test_other_tenant_cannot_decide(client, login) -> None:  # type: ignor
         f"/v1/approvals/{appr_id}/decision", json={"decision": "approve"}, headers=intruder["headers"]
     )
     assert r.status_code == 404
+
+
+async def test_api_key_cannot_decide_an_approval(client, login) -> None:  # type: ignore[no-untyped-def]
+    """An owner's API key may start runs, but approving stays with a signed-in person (review R-3)."""
+    owner = await login("owner")
+    fid = await published_flow(client, owner["headers"])
+    run_id = (await client.post("/v1/runs", json={"flowId": fid}, headers=owner["headers"])).json()["id"]
+    appr_id = await _pending_approval(owner["tenant_id"], run_id)
+    key = (await client.post("/v1/api-keys", json={"name": "ci"}, headers=owner["headers"])).json()["key"]
+    r = await client.post(
+        f"/v1/approvals/{appr_id}/decision", json={"decision": "approve"}, headers={"Authorization": f"Bearer {key}"}
+    )
+    assert r.status_code == 403
+    assert await _outbox(owner["tenant_id"], "runs.resume") == []
+
+
+async def test_four_eyes_rule_blocks_self_approval(app, client, login) -> None:  # type: ignore[no-untyped-def]
+    owner = await login("owner")
+    fid = await published_flow(client, owner["headers"])
+    run_id = (await client.post("/v1/runs", json={"flowId": fid}, headers=owner["headers"])).json()["id"]
+    appr_id = await _pending_approval(owner["tenant_id"], run_id)
+    base = app.state.settings  # the app is session-scoped: restore its settings afterwards
+    app.state.settings = base.model_copy(update={"approval_four_eyes": True})
+    try:
+        url = f"/v1/approvals/{appr_id}/decision"
+        assert (await client.post(url, json={"decision": "approve"}, headers=owner["headers"])).status_code == 403
+        other = await login("approver", tenant=owner["tenant"])
+        assert (await client.post(url, json={"decision": "approve"}, headers=other["headers"])).status_code == 200
+    finally:
+        app.state.settings = base
+
+
+async def test_run_keeps_a_snapshot_of_its_flow(client, login) -> None:  # type: ignore[no-untyped-def]
+    """Review R-7: renaming or editing the flow after a run is queued must not change (or fail) that run."""
+    who = await login("builder")
+    fid = await published_flow(client, who["headers"])
+    before = (await client.get(f"/v1/flows/{fid}", headers=who["headers"])).json()
+    run_id = (await client.post("/v1/runs", json={"flowId": fid}, headers=who["headers"])).json()["id"]
+    await client.patch(f"/v1/flows/{fid}", json={"name": "renamed"}, headers=who["headers"])
+    async with tenant_session(who["tenant_id"]) as db:
+        run = await db.get(Run, uuid.UUID(run_id))
+        assert run is not None
+        assert run.definition is not None
+        assert [n["id"] for n in run.definition["nodes"]] == [n["id"] for n in before["nodes"]]

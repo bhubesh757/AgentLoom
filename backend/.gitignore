@@ -1,0 +1,25 @@
+# Secrets and local settings: never commit (scripts/gen-secrets.sh writes these)
+.env
+.env.*
+!.env.example
+.secrets/
+*.pem
+*.key
+kubeconfig*
+# Build scratch
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+coverage.xml
+junit.xml
+services/*/target/
+node_modules/
+# OpenTofu / Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+backend.hcl

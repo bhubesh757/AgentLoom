@@ -20,13 +20,15 @@ spec:
                   - { key: kubernetes.io/metadata.name, operator: In, values: [agentloom-staging, agentloom-prod] }
       validate:
         failureAction: Enforce
-        message: "Images must come from harbor.example.internal."
+        # Same registry as Helm global.imageRegistry and the CI variable REGISTRY: GHCR by default,
+        # self-hosted Harbor as the alternative. Edit both patterns if you use another registry.
+        message: "Images must come from the AgentLoom registry (ghcr.io/bhubesh757/agentloom or Harbor)."
         pattern:
           spec:
             =(initContainers):
-              - image: "harbor.example.internal/*"
+              - image: "ghcr.io/bhubesh757/agentloom/* | harbor.example.internal/*"
             containers:
-              - image: "harbor.example.internal/*"
+              - image: "ghcr.io/bhubesh757/agentloom/* | harbor.example.internal/*"
     - name: no-latest-tag
       match: *agentloom
       validate:

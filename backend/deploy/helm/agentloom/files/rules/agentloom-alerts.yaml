@@ -59,11 +59,11 @@ groups:
           summary: "Outbox lag {{ $value | humanizeDuration }} (> 60 s): runs are not starting"
           runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/outbox-lag.md"
       - alert: AgentLoomQueueDepthHigh
-        expr: max(al_queue_depth) > 500
+        expr: max by (stream) (al_queue_depth) > 500
         for: 10m
         labels: { severity: warning, team: agentloom }
         annotations:
-          summary: "Run queue depth {{ $value }} (> 500) for 10 m"
+          summary: "Run queue {{ $labels.stream }} depth {{ $value }} (> 500) for 10 m"
           runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/queue-depth.md"
       - alert: AgentLoomDlqGrowing
         expr: delta(redis_stream_length{stream="al:runs:dlq"}[30m]) > 0

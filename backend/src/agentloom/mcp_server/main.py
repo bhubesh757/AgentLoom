@@ -147,12 +147,20 @@ def build_server() -> MCPServer:
             async with tenant_session(p.tenant_id) as s:
                 old = (await s.execute(select(Run).where(Run.idempotency_key == key))).scalar_one_or_none()
                 if old is not None:
+                    same = (
+                        old.flow_id == (_uuid(flow_id, "flow_id") if flow_id else None)
+                        and old.agent_id == (_uuid(agent_id, "agent_id") if agent_id else None)
+                        and (old.input or {}) == payload
+                    )
+                    if not same:
+                        raise ToolFailure("That idempotency_key was already used for a different run; use a new key.")
                     return {"run_id": str(old.id), "status": old.status, "replayed": True}
         try:
             async with tenant_session(p.tenant_id) as s:
                 fid = _uuid(flow_id, "flow_id") if flow_id else None
                 aid = _uuid(agent_id, "agent_id") if agent_id else None
                 version: int | None = None
+                snapshot: dict[str, Any] | None = None
                 if fid is not None:
                     flow = (
                         await s.execute(select(Flow).where(Flow.id == fid, Flow.deleted_at.is_(None)))
@@ -161,7 +169,7 @@ def build_server() -> MCPServer:
                         raise ToolFailure(f"No flow {fid} in this workspace; call list_flows.")
                     if flow.status != "published":
                         raise ToolFailure("That flow is a draft; publish it in AgentLoom first.")
-                    version = flow.version
+                    version, snapshot = flow.version, dict(flow.definition)
                 elif (
                     await s.execute(select(Agent.id).where(Agent.id == aid, Agent.deleted_at.is_(None)))
                 ).scalar_one_or_none() is None:
@@ -172,6 +180,7 @@ def build_server() -> MCPServer:
                     flow_id=fid,
                     agent_id=aid,
                     flow_version=version,
+                    definition=snapshot,
                     status="queued",
                     input=payload,
                     idempotency_key=key,

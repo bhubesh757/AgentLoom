@@ -10,7 +10,11 @@ pub struct Config {
     /// Bearer token for the API's `/internal/v1/*` routes (= the API's `AL_INTERNAL_TOKEN`).
     /// Never logged.
     pub service_token: String,
+    /// `redis://` (plain TCP) or `rediss://` (TLS: managed Redis/Valkey with in-transit encryption).
     pub redis_url: String,
+    /// PEM file with the CA that signed the Redis/Valkey server certificate (`rediss://` only).
+    /// Unset = system roots + Mozilla (webpki) roots, enough for public CAs.
+    pub redis_ca_file: Option<String>,
     /// Per-tenant webhook rate (token refill per minute), global across pods.
     pub rate_limit_per_min: u32,
     /// Bucket size (max burst). Defaults to `rate_limit_per_min`.
@@ -73,6 +77,7 @@ impl Default for Config {
             api_url: String::new(),
             service_token: String::new(),
             redis_url: String::new(),
+            redis_ca_file: None,
             rate_limit_per_min: 120,
             rate_limit_burst: 0,
             max_body_bytes: 262_144,
@@ -151,6 +156,7 @@ impl Config {
                 "ING_API_URL" => c.api_url = v.trim_end_matches('/').to_string(),
                 "ING_SERVICE_TOKEN" => c.service_token = v.to_string(),
                 "ING_REDIS_URL" => c.redis_url = v.to_string(),
+                "ING_REDIS_CA_FILE" => c.redis_ca_file = (!v.is_empty()).then(|| v.to_string()),
                 "ING_RATE_LIMIT_PER_MIN" => {
                     c.rate_limit_per_min = parse("ING_RATE_LIMIT_PER_MIN", v)?
                 }
@@ -204,6 +210,15 @@ impl Config {
         }
         if c.redis_url.is_empty() {
             return Err(ConfigError::Missing("ING_REDIS_URL"));
+        }
+        if c.redis_ca_file.is_some()
+            && !c.redis_url.starts_with("rediss://")
+            && !c.redis_url.starts_with("valkeys://")
+        {
+            return Err(ConfigError::Invalid {
+                name: "ING_REDIS_CA_FILE",
+                reason: "only used with a rediss:// URL".into(),
+            });
         }
         c.validate()?;
         Ok(c)

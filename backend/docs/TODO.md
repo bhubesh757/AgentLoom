@@ -31,19 +31,23 @@ Legend: `[x]` done, `[~]` in progress / partly done, `[ ]` not started.
 - [x] ADRs: Kubernetes over Render, Rust toolgate, outbox + Redis Streams, RLS multi-tenancy
 
 ### In progress (code written, not yet signed off)
-- [~] Move all infra to open source: k3s via Ansible, Keycloak realm + chart, self-hosted observability
-- [~] LangGraph run engine with checkpoints, worker, LLM gateway (unit + integration tests written)
-- [~] AgentLoom MCP server (`src/agentloom/mcp_server`, integration tests written)
-- [~] Rust `ingress` service: webhooks + live run updates over SSE (mid-stream join test just added)
-- [~] Connect front end to backend: API client, Keycloak login, live runs, offline demo fallback, Docker/nginx image, Playwright tests against the backend
+- [x] Move all infra to open source: k3s via Ansible + Argo CD, Keycloak realm + keycloakx values, self-hosted observability, Envoy Gateway edge chart (Dec 23)
+- [x] Deploy anywhere (Dec 23): `make up` (compose, web on :8088 wired to the API), single VPS (Caddy auto-TLS, systemd, backups), Helm profiles kind/k3s/EKS/GKE/AKS with CRD guards, `render.yaml`; one registry setting (GHCR default, Harbor option); generated secrets, placeholders refused; guides in `docs/deploy/` (validated offline: `make validate-deploy` all pass)
+- [x] CI/CD for the repo root: 4 images (python, toolgate, ingress, web), web unit + Playwright, compose smoke, OpenTofu checks; fixed critical worker-lane bug B-DEP-1 and Kyverno/GHCR mismatch B-DEP-2
+- [~] LangGraph run engine with checkpoints, worker, LLM gateway (unit + integration tests written; verified end to end on the native stack Dec 23: approve, reject, webhook, MCP runs)
+- [~] AgentLoom MCP server (`src/agentloom/mcp_server`, integration tests written; `tools/list`, `list_flows`, `start_run` checked over HTTP Dec 23)
+- [x] Rust `ingress` service: webhooks + live run updates over SSE (67 tests; binary entry point written Dec 23, bug B-ING-1; signed webhook, dedupe and SSE checked on the live stack)
+- [x] Connect front end to backend: API client, dev + Keycloak (PKCE) sign-in, live runs over the ingress with API fallback, Runs page + approvals inbox, offline demo fallback, runtime `/config.js`, Docker/nginx image, 9 Playwright tests against the live stack (Dec 23). Keycloak login itself not tried here (no Keycloak running)
 - [x] Migration 0003: per-task model routing (`/v1/models`), tenant MCP servers (`/v1/mcp-servers`), operations log (`/v1/events`); 221 Python tests pass (2026-12-22)
 - [ ] Front end for 0003: routing table + per-agent overrides, MCP servers page, events (EventOps) page
 
 ### Left
 - [ ] Run the full test suite and record final counts
-- [ ] Fix open bug B-API-1: dev `AL_JWT_SECRET` in compose/.env.example is under 32 bytes, so the local API won't start
+- [x] B-API-1 closed: `compose.yaml` needs a generated secret (64 bytes), `scripts/dev-stack.sh` uses a 48-byte placeholder
+- [ ] First real image build + `make up` on a machine with Docker (not possible here: no Docker daemon); then `make kind-up`
+- [ ] Open bugs: B-ING-2 (ingress needs TLS Redis client for managed caches), B-DEP-5 (queue depth per lane)
 - [ ] Team review round: find bugs, fix, update `backend/docs/team/BUGS.md`
-- [ ] Final README and how-to-run (`make dev`, k3s deploy)
+- [~] Final README and how-to-run: native local run done (`docs/RUN_LOCAL.md`, `scripts/dev-stack.sh`, `scripts/smoke-stack.sh`); deploy guides for every target done (`docs/deploy/README.md`); a top-level README.md is still missing
 - [ ] Push backend on a feature branch (waits for your yes; bundle fallback)
 
 ## Phase 3: Desktop and business

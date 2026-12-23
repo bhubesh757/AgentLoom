@@ -79,6 +79,8 @@ class Settings(BaseSettings):
     run_max_reasks: int = 3
     run_max_wall_s: float = 900.0
     approval_ttl_minutes: int = 15
+    # Four-eyes rule: the person who started a run may not approve its steps (owner/admin included).
+    approval_four_eyes: bool = False
 
     # Internal endpoints (ingress -> api), never exposed by the gateway. Unset = internal API disabled.
     internal_token: SecretStr | None = None
@@ -86,6 +88,9 @@ class Settings(BaseSettings):
     # Engine worker
     worker_lane: Literal["all", "fast", "flow", "batch"] = "all"
     lane_routing: bool = False  # relay writes al:runs:<lane> instead of al:runs
+    # Lanes that have workers (with lane routing). A run tagged with a lane that has no worker goes to
+    # the flow lane instead of waiting forever (e.g. small Helm profiles run only the flow lane).
+    lanes_enabled: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["fast", "flow", "batch"])
     worker_concurrency: int = 8
     worker_metrics_port: int = 9100
     worker_claim_idle_ms: int = 60_000
@@ -105,7 +110,7 @@ class Settings(BaseSettings):
     sse_ping_s: float = 15.0
     sse_block_ms: int = 5_000
 
-    @field_validator("cors_origins", "llm_fallback_providers", "mcp_allowlist", mode="before")
+    @field_validator("cors_origins", "llm_fallback_providers", "mcp_allowlist", "lanes_enabled", mode="before")
     @classmethod
     def _split_csv(cls, v: object) -> object:
         if isinstance(v, str):

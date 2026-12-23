@@ -12,4 +12,8 @@ node_modules
 *.log
 .env
 .env.*
-!deploy/docker/.env.example
+!.env.example
+.secrets
+deploy/vps/.generated
+web
+services
