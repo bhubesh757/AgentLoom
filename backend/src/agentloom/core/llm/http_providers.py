@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import re
 import time
 from typing import Any
 
@@ -133,6 +134,17 @@ class OpenAICompatibleProvider(OpenAIProvider):
         return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
 
 
+# Claude models that reject sampling parameters (temperature/top_p/top_k -> 400) and always think:
+# Opus 4.7/4.8, and every 5.x model (Opus, Sonnet, Haiku, Fable, Mythos).
+_THINKING_ONLY = re.compile(r"^claude-(?:opus-4-[78]|(?:opus|sonnet|haiku|fable|mythos)-5)(?:\b|-)")
+# Thinking tokens count against max_tokens, so a small cap can leave no room for the answer.
+THINKING_MIN_MAX_TOKENS = 4096
+
+
+def thinking_only(model: str) -> bool:
+    return bool(_THINKING_ONLY.match(model))
+
+
 class AnthropicProvider(_HTTPProvider):
     """Messages API. System messages are joined into the top-level ``system`` field."""
 
@@ -152,12 +164,11 @@ class AnthropicProvider(_HTTPProvider):
             for m in req.messages
             if m.role != "system"
         ]
-        body: dict[str, Any] = {
-            "model": req.model,
-            "messages": msgs,
-            "max_tokens": req.max_tokens,
-            "temperature": min(req.temperature, 1.0),
-        }
+        body: dict[str, Any] = {"model": req.model, "messages": msgs, "max_tokens": req.max_tokens}
+        if thinking_only(req.model):
+            body["max_tokens"] = max(req.max_tokens, THINKING_MIN_MAX_TOKENS)
+        else:
+            body["temperature"] = min(req.temperature, 1.0)
         if system:
             body["system"] = system
         data = await self._post("/v1/messages", body)

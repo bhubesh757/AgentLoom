@@ -16,7 +16,7 @@ from agentloom.core.llm import (
     MockProvider,
 )
 from agentloom.core.llm.costs import cost_usd
-from agentloom.core.llm.http_providers import AnthropicProvider, OpenAIProvider
+from agentloom.core.llm.http_providers import THINKING_MIN_MAX_TOKENS, AnthropicProvider, OpenAIProvider
 
 
 def _req(provider: str = "mock", *, json_mode: bool = False, system: str = "") -> LLMRequest:
@@ -148,6 +148,37 @@ async def test_anthropic_provider_moves_system_prompt() -> None:
     assert seen["system"] == "be brief"
     assert seen["messages"] == [{"role": "user", "content": "hi"}]
     assert seen["key"] == "test-key"
+    await p.aclose()
+
+
+@pytest.mark.parametrize(
+    ("model", "sends_temperature"),
+    [
+        ("claude-opus-5-6", False),
+        ("claude-sonnet-5-6", False),
+        ("claude-haiku-5-5", False),
+        ("claude-fable-5-2", False),
+        ("claude-opus-4-8", False),
+        ("claude-opus-5", False),
+        ("claude-haiku-4-5", True),
+        ("claude-sonnet-4-6", True),
+    ],
+)
+async def test_anthropic_provider_omits_sampling_for_thinking_models(model: str, sends_temperature: bool) -> None:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(request.content))
+        return httpx.Response(
+            200, json={"content": [{"type": "text", "text": "ok"}], "usage": {"input_tokens": 1, "output_tokens": 1}}
+        )
+
+    p = AnthropicProvider(api_key="k", base_url="https://anthropic.test", transport=httpx.MockTransport(handler))
+    msgs = [ChatMessage(role="user", content="hi")]
+    req = LLMRequest(provider="anthropic", model=model, messages=msgs, max_tokens=300)
+    await p.complete(req)
+    assert ("temperature" in seen) is sends_temperature
+    assert seen["max_tokens"] == (300 if sends_temperature else THINKING_MIN_MAX_TOKENS)
     await p.aclose()
 
 

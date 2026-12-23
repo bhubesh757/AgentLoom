@@ -11,6 +11,7 @@
 # Scratch (venv, cargo target, node_modules, data, logs) goes to $STACK_DIR (default /tmp/agentloom-stack).
 # Ports avoid the defaults so it can run beside other work. Every secret is a local placeholder.
 # Options: SKIP_WEB=1 (no web build/preview), SKIP_RUST=1 (no toolgate/ingress; tools + ingress SSE unavailable),
+#          TOOLGATE_STUB=1 with SKIP_RUST=1 (scripts/toolgate-stub.py: empty tool catalog so tool-less agents run),
 #          TOOLGATE_BIN / INGRESS_BIN = use prebuilt binaries instead of cargo build,
 #          CONTRACT_PORTS=1 (use the contract ports 8080/8081/8090/8070/9100/8088 instead of the offset defaults),
 #          UV_PROJECT_ENVIRONMENT / CARGO_TARGET_DIR (reuse an existing venv / cargo target dir).
@@ -58,6 +59,12 @@ py_env() {
     AL_AUTH_MODE=dev AL_JWT_SECRET="$JWT_SECRET" AL_INTERNAL_TOKEN="$INTERNAL_TOKEN" \
     AL_CORS_ORIGINS="$WEB_ORIGIN,http://127.0.0.1:$WEB_PORT" AL_LLM_DEFAULT_PROVIDER=mock AL_LLM_FALLBACK_PROVIDERS=mock \
     AL_WORKER_METRICS_PORT="$WORKER_METRICS_PORT" AL_APPROVAL_TTL_MINUTES="${AL_APPROVAL_TTL_MINUTES:-15}"
+  # Real LLM providers: AL_LLM_ENV_FILE names a git-ignored file with e.g. AL_ANTHROPIC_API_KEY=...,
+  # AL_LLM_DEFAULT_PROVIDER=anthropic, AL_LLM_FALLBACK_PROVIDERS= (empty: no silent mock fallback).
+  if [ -n "${AL_LLM_ENV_FILE:-}" ]; then
+    [ -f "$AL_LLM_ENV_FILE" ] || die "AL_LLM_ENV_FILE not found: $AL_LLM_ENV_FILE"
+    set -a; . "$AL_LLM_ENV_FILE"; set +a
+  fi
 }
 
 running() { [ -f "$PIDS/$1.pid" ] && kill -0 "$(cat "$PIDS/$1.pid")" 2>/dev/null; }
@@ -67,7 +74,8 @@ start() {
   local name=$1; shift
   if running "$name"; then log "$name already running (pid $(cat "$PIDS/$name.pid"))"; return; fi
   log "starting $name"
-  setsid "$@" >"$LOGS/$name.log" 2>&1 < /dev/null &
+  if command -v setsid >/dev/null; then setsid "$@" >"$LOGS/$name.log" 2>&1 < /dev/null &
+  else nohup "$@" >"$LOGS/$name.log" 2>&1 < /dev/null & fi   # macOS has no setsid
   echo $! >"$PIDS/$name.pid"
 }
 
@@ -100,7 +108,6 @@ rust_bin() { # NAME -> path of a built binary
 up() {
   mkdir -p "$LOGS" "$PIDS"
   command -v uv >/dev/null || die "uv is required"
-  command -v redis-server >/dev/null || command -v valkey-server >/dev/null || die "redis-server or valkey-server is required"
 
   log "python env ($VENV)"
   (cd "$ROOT" && uv sync --frozen --quiet)
@@ -113,13 +120,23 @@ up() {
   (cd "$ROOT" && uv run --frozen alembic upgrade head >"$LOGS/migrate.log" 2>&1) || { tail -n 30 "$LOGS/migrate.log"; die "migration failed"; }
   pg app-login >/dev/null
 
-  local rs; rs=$(command -v valkey-server || command -v redis-server)
-  start redis "$rs" --port "$REDIS_PORT" --bind "$HOST" --save "" --appendonly no --dir "$STACK_DIR"
-  for _ in $(seq 1 40); do redis-cli -p "$REDIS_PORT" ping >/dev/null 2>&1 && break; sleep 0.25; done
+  local rs; rs=$(command -v valkey-server || command -v redis-server || true)
+  if [ -n "$rs" ]; then
+    start redis "$rs" --port "$REDIS_PORT" --bind "$HOST" --save "" --appendonly no --dir "$STACK_DIR"
+  else  # no Redis binary: in-memory Redis protocol server from the dev dependency fakeredis (dev only)
+    log "redis-server not found: using fakeredis TcpFakeServer on :$REDIS_PORT"
+    start redis "$VENV/bin/python" -c "from fakeredis import TcpFakeServer as S; S(('$HOST', $REDIS_PORT)).serve_forever()"
+  fi
+  for _ in $(seq 1 40); do nc -z "$HOST" "$REDIS_PORT" >/dev/null 2>&1 && break; sleep 0.25; done
 
   if [ "${SKIP_RUST:-0}" != 1 ]; then
     local tg ing; tg=$(rust_bin toolgate)
     start toolgate env TG_PORT="$TG_PORT" TG_SERVICE_TOKEN="$SERVICE_TOKEN" TG_LOG_FORMAT=pretty TG_HTTP_ALLOWLIST="" "$tg"
+    wait_http toolgate "http://$HOST:$TG_PORT/healthz"
+  fi
+
+  if [ "${SKIP_RUST:-0}" = 1 ] && [ "${TOOLGATE_STUB:-0}" = 1 ]; then  # dev only: no tools, see the script
+    start toolgate "$VENV/bin/python" "$ROOT/scripts/toolgate-stub.py" --port "$TG_PORT" --token "$SERVICE_TOKEN"
     wait_http toolgate "http://$HOST:$TG_PORT/healthz"
   fi
 

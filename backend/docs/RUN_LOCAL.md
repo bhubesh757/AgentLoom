@@ -56,3 +56,23 @@ npx playwright test -c playwright.backend.config.ts          # against dev-stack
 ```bash
 bash scripts/dev-stack.sh stop
 ```
+
+## 7. Live suite with a real model (200+ cases)
+`tests_live/` runs 204 cases over HTTP against a running stack: 119 platform checks plus 85 cases that create agents
+(single, flow and supervisor) on a real model and grade the answers. Every model case also checks `/v1/events` to
+prove the answer came from that model (no silent mock fallback) and that it is not an echo of the prompt.
+It is outside `tests/`, so normal CI never makes paid calls.
+
+```bash
+# git-ignored, mode 600; you write the key yourself
+cat > .env.llm <<'ENV'
+AL_ANTHROPIC_API_KEY=...
+AL_LLM_FALLBACK_PROVIDERS=
+AL_MCP_ALLOWLIST=mcp.example.test
+ENV
+# no Docker/Rust on this machine? SKIP_RUST=1 TOOLGATE_STUB=1 (tool-less agents only; dev only)
+AL_LLM_ENV_FILE=$PWD/.env.llm SKIP_WEB=1 CONTRACT_PORTS=1 bash scripts/dev-stack.sh start
+AL_LIVE_API_URL=http://localhost:8080 AL_LIVE_PROVIDER=anthropic AL_LIVE_MODEL=claude-opus-5-6 uv run pytest tests_live -q
+```
+On the mock model (`AL_LIVE_PROVIDER=mock AL_LIVE_MODEL=mock-1`) the 119 platform cases pass and all 85 model cases fail
+by design: they can only pass with real model output.
