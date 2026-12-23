@@ -31,7 +31,7 @@ spec:
       source:
         repoURL: https://github.com/bhubesh757/AgentLoom.git
         targetRevision: main
-        path: backend/deploy/helm/agentloom
+        path: deploy/helm/agentloom   # repo root = this backend folder
         helm:
           releaseName: agentloom
           valueFiles: ["values.yaml", "values-{{ .env }}.yaml"]

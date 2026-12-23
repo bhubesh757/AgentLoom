@@ -61,7 +61,8 @@ impl AppState {
     pub fn new(cfg: Config) -> Result<Arc<Self>, String> {
         let metrics = Arc::new(Metrics::new());
         let store = Arc::new(
-            Store::new(&cfg.redis_url, cfg.sse_block).map_err(|e| format!("ING_REDIS_URL: {e}"))?,
+            Store::with_ca(&cfg.redis_url, cfg.sse_block, redis_ca(&cfg)?)
+                .map_err(|e| format!("ING_REDIS_URL: {e}"))?,
         );
         let shutdown = CancellationToken::new();
         let hubs = Hubs::new(
@@ -96,6 +97,14 @@ impl AppState {
         let ttl = self.cfg.auth_cache_ttl;
         self.auth_cache.retain(|_, at| at.elapsed() < ttl);
     }
+}
+
+/// PEM bytes of `ING_REDIS_CA_FILE`, if set.
+fn redis_ca(cfg: &Config) -> Result<Option<Vec<u8>>, String> {
+    cfg.redis_ca_file
+        .as_deref()
+        .map(|p| std::fs::read(p).map_err(|e| format!("ING_REDIS_CA_FILE {p}: {e}")))
+        .transpose()
 }
 
 pub fn router(state: Arc<AppState>) -> Router {

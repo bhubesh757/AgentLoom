@@ -1,4 +1,4 @@
-{{- if and .Values.rollouts.enabled .Values.components.api.enabled }}
+{{- if and (include "agentloom.rolloutsOn" .) .Values.components.api.enabled }}
 {{- $c := .Values.components.api }}
 {{- $ctx := dict "root" $ "name" "api" "c" $c }}
 {{- $r := .Values.rollouts }}

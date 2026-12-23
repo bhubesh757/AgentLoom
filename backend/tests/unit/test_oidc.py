@@ -60,3 +60,17 @@ async def test_idp_down_is_401_not_500(verifier) -> None:  # type: ignore[no-unt
     respx.get(idp.JWKS_URL).mock(return_value=httpx.Response(503))
     with pytest.raises(Unauthorized, match="unavailable"):
         await verifier.verify(idp.token(tenant=uuid.uuid4()))
+
+
+def test_builder_who_is_also_approver_keeps_both(verifier) -> None:  # type: ignore[no-untyped-def]
+    """Review R-8: realm roles ['builder', 'approver'] must allow writing and approving."""
+    from agentloom.core.security import Principal
+
+    claims = {"realm_access": {"roles": ["offline_access", "builder", "approver"]}}
+    assert verifier.role_of(claims) == "builder"
+    roles = verifier.roles_of(claims)
+    assert roles == frozenset({"builder", "approver"})
+    p = Principal(tenant_id=uuid.uuid4(), user_id=uuid.uuid4(), role="builder", email=None, auth="oidc", roles=roles)
+    assert p.can("write")
+    assert p.can("approve")
+    assert not p.can("admin")

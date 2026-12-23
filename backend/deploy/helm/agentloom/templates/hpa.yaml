@@ -10,7 +10,7 @@ metadata:
     {{- include "agentloom.componentLabels" $ctx | nindent 4 }}
 spec:
   scaleTargetRef:
-    {{- if and (eq $name "api") $.Values.rollouts.enabled }}
+    {{- if and (eq $name "api") (include "agentloom.rolloutsOn" $) }}
     apiVersion: argoproj.io/v1alpha1
     kind: Rollout
     {{- else }}

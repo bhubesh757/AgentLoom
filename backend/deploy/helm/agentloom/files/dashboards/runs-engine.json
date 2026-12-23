@@ -363,8 +363,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(al_queue_depth)",
-          "legendFormat": "queue depth",
+          "expr": "max by (stream) (al_queue_depth)",
+          "legendFormat": "{{stream}}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"

@@ -1,0 +1,12 @@
+domain: ""                 # REQUIRED: hosts app., api., mcp., auth.<domain>
+acmeEmail: ""              # REQUIRED: Let's Encrypt account e-mail
+acmeServer: https://acme-v02.api.letsencrypt.org/directory   # staging: https://acme-staging-v02.api.letsencrypt.org/directory
+gatewayClassName: envoy
+controllerName: gateway.envoyproxy.io/gatewayclass-controller
+issuerName: letsencrypt-prod
+tlsSecretName: agentloom-tls
+keycloak:
+  enabled: true
+  namespace: keycloak
+  service: keycloak-keycloakx-http
+  port: 80

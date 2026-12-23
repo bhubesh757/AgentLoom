@@ -1,4 +1,4 @@
-{{- if .Values.monitoring.prometheusRule.enabled }}
+{{- if and .Values.monitoring.prometheusRule.enabled (include "agentloom.promOperatorOn" .) }}
 # Source of truth: observability/prometheus/rules/*.yaml (synced into files/ by deploy/scripts/sync-observability.sh;
 # CI fails if they drift).
 {{- range $file := list "agentloom-alerts.yaml" "slo-generated.yaml" }}

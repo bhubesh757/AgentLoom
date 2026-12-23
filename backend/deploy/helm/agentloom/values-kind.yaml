@@ -1,0 +1,92 @@
+# Profile: local quickstart on kind or k3d (scripts/kind-up.sh). One replica of everything, bundled
+# Postgres 16 + Valkey, dev sign-in, mock LLM, no ingress controller: reach it with kubectl port-forward
+# on the same ports as docker compose (web 8088, api 8080, ingress 8070, mcp 8081).
+# Secrets are NOT in this file: kind-up.sh generates them into .secrets/kind-values.yaml (git-ignored).
+#   helm upgrade --install agentloom deploy/helm/agentloom -n agentloom --create-namespace \
+#     -f deploy/helm/agentloom/values-kind.yaml -f .secrets/kind-values.yaml
+global:
+  env: local
+  domain: localhost
+  tls: false
+  imageRegistry: agentloom          # kind-up.sh builds agentloom/<name>:local and loads it into the cluster
+  storageClass: ""                  # kind: "standard", k3d: "local-path" (both are the default class)
+
+image:
+  python: { tag: local, pullPolicy: IfNotPresent }
+  toolgate: { tag: local, pullPolicy: IfNotPresent }
+  ingress: { tag: local, pullPolicy: IfNotPresent }
+  web: { tag: local, pullPolicy: IfNotPresent }
+
+postgres:
+  mode: bundled
+  bundled: { storage: 2Gi }
+valkey:
+  mode: bundled
+  bundled: { storage: 1Gi }
+
+externalSecrets: { enabled: false }
+secrets: { create: true }
+
+config:
+  authMode: dev                     # POST /v1/auth/dev-token; never on a public cluster
+  oidcJwksUrl: ""
+  corsOrigins: "http://localhost:8088,http://127.0.0.1:8088"
+  llm: { defaultProvider: mock }    # set openai_compatible + baseUrl to use Ollama
+  otelEndpoint: ""
+  rustOtelEndpoint: ""
+  langfuseHost: ""
+  web:
+    apiUrl: "http://localhost:8080"
+    ingressUrl: "http://localhost:8070"
+    mcpUrl: "http://localhost:8081/mcp"
+    authMode: dev
+
+keda: { enabled: false }
+rollouts: { enabled: false }
+gateway: { enabled: false }
+ingress: { enabled: false }
+topologySpread: { enabled: false }
+# kindnet enforces NetworkPolicy only on recent kind releases; keep the quickstart simple.
+networkPolicy: { enabled: false }
+monitoring:
+  serviceMonitor: { enabled: false }
+  prometheusRule: { enabled: false }
+  grafanaDashboards: { enabled: false }
+
+components:
+  api:
+    replicas: 1
+    resources: { requests: { cpu: 50m, memory: 256Mi }, limits: { memory: 768Mi } }
+    hpa: { enabled: false }
+    pdb: { enabled: false }
+  mcp:
+    replicas: 1
+    resources: { requests: { cpu: 25m, memory: 192Mi }, limits: { memory: 512Mi } }
+    hpa: { enabled: false }
+    pdb: { enabled: false }
+  toolgate:
+    replicas: 1
+    resources: { requests: { cpu: 25m, memory: 32Mi }, limits: { memory: 256Mi } }
+    hpa: { enabled: false }
+    pdb: { enabled: false }
+  ingress:
+    replicas: 1
+    resources: { requests: { cpu: 25m, memory: 32Mi }, limits: { memory: 256Mi } }
+    hpa: { enabled: false }
+    keda: { enabled: false }
+    pdb: { enabled: false }
+  web:
+    replicas: 1
+    resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 128Mi } }
+    hpa: { enabled: false }
+    pdb: { enabled: false }
+
+worker:
+  lanes:
+    fast: { enabled: false }
+    batch: { enabled: false }
+    flow:
+      minReplicas: 1
+      maxReplicas: 1
+      resources: { requests: { cpu: 50m, memory: 256Mi }, limits: { memory: 1Gi } }
+      pdb: { enabled: false, minAvailable: 0 }

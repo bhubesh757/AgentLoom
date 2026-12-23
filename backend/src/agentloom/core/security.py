@@ -29,6 +29,7 @@ from typing import Any, Literal
 import httpx
 import jwt
 from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 
 from agentloom.core.db import system_session, tenant_session
 from agentloom.core.errors import Forbidden, Unauthorized
@@ -57,13 +58,16 @@ class Principal:
     role: str
     email: str | None
     auth: Literal["dev", "oidc", "api_key"]
+    # Every AgentLoom role the identity provider granted (OIDC); ``role`` is the highest of them.
+    roles: frozenset[str] = frozenset()
 
     @property
     def actor(self) -> str:
         return f"user:{self.user_id}" if self.auth != "api_key" else f"api_key-user:{self.user_id}"
 
     def can(self, capability: str) -> bool:
-        return self.role in SUPER_ROLES or self.role in CAPABILITIES.get(capability, frozenset())
+        allowed = CAPABILITIES.get(capability, frozenset())
+        return any(r in SUPER_ROLES or r in allowed for r in {self.role, *self.roles})
 
     def require(self, capability: str) -> None:
         if not self.can(capability):
@@ -215,6 +219,16 @@ class OIDCVerifier:
         except (TypeError, ValueError) as exc:
             raise Forbidden("Token has no AgentLoom tenant.") from exc
 
+    def roles_of(self, claims: dict[str, Any]) -> frozenset[str]:
+        """Every AgentLoom role in the token (a builder may also be an approver)."""
+        explicit = claims.get(self.settings.oidc_role_claim)
+        found: set[str] = {explicit} if isinstance(explicit, str) else set()
+        for path in (self.settings.oidc_roles_claim, f"resource_access.{self.settings.oidc_audience}.roles"):
+            roles = claim_path(claims, path)
+            if isinstance(roles, list):
+                found.update(str(r) for r in roles)
+        return frozenset(found & set(USER_ROLES))
+
     def role_of(self, claims: dict[str, Any]) -> str:
         """An explicit ``AL_OIDC_ROLE_CLAIM`` (v1 ``al_role``) wins; else the highest AgentLoom role found in
         ``AL_OIDC_ROLES_CLAIM`` (Keycloak ``realm_access.roles``) or the client roles
@@ -234,21 +248,25 @@ class OIDCVerifier:
         s = self.settings
         tenant_id = self.tenant_of(claims)
         role = self.role_of(claims)
+        roles = self.roles_of(claims) if not isinstance(claims.get(s.oidc_role_claim), str) else frozenset()
         external_id = f"{s.oidc_issuer}|{claims['sub']}"
         email = str(claims.get("email") or f"{claims['sub']}@unknown")
-        async with tenant_session(tenant_id) as db:
-            known = (await db.execute(text("SELECT 1 FROM tenants WHERE id = :t"), {"t": tenant_id})).first()
-            if known is None:  # only provision users into tenants that exist
-                raise Forbidden("Unknown AgentLoom tenant.")
-            user = (await db.execute(select(User).where(User.external_id == external_id))).scalar_one_or_none()
-            if user is None:
-                user = User(tenant_id=tenant_id, external_id=external_id, email=email, role=role)
-                db.add(user)
-                await db.flush()
-            elif user.role != role or user.email != email:
-                user.role, user.email = role, email
-            user_id = user.id
-        return Principal(tenant_id=tenant_id, user_id=user_id, role=role, email=email, auth="oidc")
+        try:
+            async with tenant_session(tenant_id) as db:
+                known = (await db.execute(text("SELECT 1 FROM tenants WHERE id = :t"), {"t": tenant_id})).first()
+                if known is None:  # only provision users into tenants that exist
+                    raise Forbidden("Unknown AgentLoom tenant.")
+                user = (await db.execute(select(User).where(User.external_id == external_id))).scalar_one_or_none()
+                if user is None:
+                    user = User(tenant_id=tenant_id, external_id=external_id, email=email, role=role)
+                    db.add(user)
+                    await db.flush()
+                elif user.role != role or user.email != email:
+                    user.role, user.email = role, email
+                user_id = user.id
+        except IntegrityError as exc:  # the same IdP user already belongs to another tenant (RLS hides it)
+            raise Forbidden("This sign-in belongs to another AgentLoom workspace; ask an admin to move it.") from exc
+        return Principal(tenant_id=tenant_id, user_id=user_id, role=role, email=email, auth="oidc", roles=roles)
 
 
 def claim_path(claims: dict[str, Any], path: str) -> Any:

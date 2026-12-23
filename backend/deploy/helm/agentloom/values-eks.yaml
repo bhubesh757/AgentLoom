@@ -1,0 +1,63 @@
+# Profile: Amazon EKS. Edge = Envoy Gateway (Gateway API) behind an AWS load balancer (deploy/k8s-addons/edge),
+# TLS = cert-manager + Let's Encrypt, Postgres = Amazon RDS for PostgreSQL 16, cache = ElastiCache
+# (Valkey/Redis OSS; in-transit encryption on = rediss:// URL + worker.keda.enableTLS=true).
+# NetworkPolicy is enforced only if the VPC CNI network policy agent is on (enableNetworkPolicy=true).
+global:
+  env: prod
+  domain: ""                        # REQUIRED, e.g. --set global.domain=agentloom.mycompany.com
+  tls: true
+  # imageRegistry: ghcr.io/bhubesh757/agentloom (default). Private GHCR package -> add an imagePullSecret.
+
+# Managed database + cache (recommended in the cloud). For a first try set both modes to "bundled".
+postgres:
+  mode: external
+  external:
+    port: 5432
+    cidrs: ["10.0.0.0/8"]            # narrow to the database subnet
+valkey:
+  mode: external
+  external:
+    port: 6379
+    cidrs: ["10.0.0.0/8"]
+    address: ""                      # host:6379 for KEDA, e.g. from `terraform output`/console
+
+# Secrets: scripts/gen-secrets.sh --helm > .secrets/cloud-values.yaml, then add databaseUrl,
+# databaseMigrationUrl, redisUrl (see docs/deploy/<cloud>.md). Or switch to External Secrets (below).
+externalSecrets: { enabled: false }
+secrets: { create: true }
+
+config:
+  authMode: oidc
+  # Keycloak in the cluster (docs/deploy/<cloud>.md step "Keycloak"): JWKS fetched in-cluster.
+  oidcJwksUrl: "http://keycloak-keycloakx-http.keycloak.svc:8080/realms/agentloom/protocol/openid-connect/certs"
+  llm: { defaultProvider: mock }     # openai_compatible + baseUrl (Ollama/vLLM in namespace llm) when ready
+  otelEndpoint: ""                   # set when you run an OpenTelemetry collector
+  rustOtelEndpoint: ""
+  langfuseHost: ""
+
+keda: { enabled: true }              # used only if KEDA is installed; otherwise CPU HPAs
+rollouts: { enabled: false }         # true + Argo Rollouts installed = canary for the api
+# Envoy Gateway + the Gateway "public" from deploy/k8s-addons/edge (same as the k3s platform).
+# Upstream ingress-nginx is retired (no releases since March 2026), so the cloud profiles use Gateway API.
+gateway:
+  enabled: true
+  parentRef: { name: public, namespace: envoy-gateway-system, sectionName: https }
+  hooksRateLimitPerMinute: 0       # needs Envoy's global rate-limit backend; the ingress still limits per tenant
+networkPolicy:
+  enabled: true
+  publicHttpsEgressForApi: true      # paid LLM APIs / an external OIDC issuer
+monitoring:
+  serviceMonitor: { enabled: true }  # rendered only with the Prometheus Operator (kube-prometheus-stack)
+  prometheusRule: { enabled: true }
+  grafanaDashboards: { enabled: true }
+components:
+  ingress:
+    keda: { enabled: false }         # its default trigger needs kube-prometheus-stack; CPU HPA instead
+    hpa: { enabled: true, minReplicas: 2, maxReplicas: 10, cpu: 70 }
+worker:
+  lanes:
+    fast: { enabled: false }         # one "flow" lane (al:runs:flow) serves everything; enable fast/batch to split
+    batch: { enabled: false }
+# Alternative to secrets.create: External Secrets Operator + AWS Secrets Manager (IRSA/Pod Identity):
+#   externalSecrets: { enabled: true, secretStoreRef: { kind: ClusterSecretStore, name: aws-secrets-manager }, remoteKey: agentloom/prod/app }
+#   secrets: { create: false }

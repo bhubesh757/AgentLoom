@@ -1,0 +1,67 @@
+# Profile: ONE k3s server (a VPS or a home box) without the full platform. k3s ships Traefik (Ingress)
+# and the local-path storage class. Bundled Postgres 16 + Valkey on local-path, cert-manager for TLS,
+# Keycloak for sign-in (docs/deploy/k3s.md shows the install; it uses the bundled Postgres "keycloak" DB).
+# For several servers + HA use the full platform instead: values-staging.yaml / values-prod.yaml + Argo CD.
+# Secrets: scripts/gen-secrets.sh --helm > .secrets/k3s-values.yaml (git-ignored), passed with -f.
+global:
+  env: prod
+  domain: ""                        # REQUIRED, e.g. --set global.domain=agentloom.mycompany.com
+  tls: true
+  storageClass: local-path
+
+postgres:
+  mode: bundled
+  bundled:
+    storage: 20Gi
+    extraDatabases: [keycloak]
+valkey:
+  mode: bundled
+
+externalSecrets: { enabled: false }
+secrets: { create: true }
+
+config:
+  authMode: oidc
+  # In-cluster Keycloak (docs/deploy/k3s.md step 5): no public egress needed for the JWKS.
+  oidcJwksUrl: "http://keycloak-keycloakx-http.keycloak.svc:8080/realms/agentloom/protocol/openid-connect/certs"
+  llm: { defaultProvider: mock }    # switch to openai_compatible + Ollama when ready
+  otelEndpoint: ""
+  rustOtelEndpoint: ""
+  langfuseHost: ""
+
+keda: { enabled: true }             # used only if KEDA is installed; otherwise CPU HPAs
+rollouts: { enabled: false }
+gateway: { enabled: false }
+ingress:
+  enabled: true
+  className: traefik
+  clusterIssuer: letsencrypt-prod   # cert-manager ClusterIssuer from docs/deploy/k3s.md
+  # Traefik has no regex paths in a plain Ingress: live run updates use the API's own SSE endpoint.
+  sseRegex: false
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+networkPolicy:
+  enabled: true                     # k3s enforces NetworkPolicy (kube-router) out of the box
+  gatewayNamespace: kube-system     # Traefik runs in kube-system on k3s
+  ingressControllerNamespace: kube-system
+topologySpread: { enabled: false }
+monitoring:
+  serviceMonitor: { enabled: true }   # rendered only if the Prometheus Operator is installed
+  prometheusRule: { enabled: true }
+  grafanaDashboards: { enabled: false }
+
+components:
+  api: { hpa: { enabled: true, minReplicas: 1, maxReplicas: 3, cpu: 70 }, pdb: { enabled: false } }
+  mcp: { hpa: { enabled: false }, replicas: 1, pdb: { enabled: false } }
+  toolgate: { hpa: { enabled: true, minReplicas: 1, maxReplicas: 3, cpu: 60 }, pdb: { enabled: false } }
+  ingress:
+    keda: { enabled: false }          # the default KEDA trigger needs kube-prometheus-stack; CPU HPA instead
+    hpa: { enabled: true, minReplicas: 1, maxReplicas: 3, cpu: 70 }
+    pdb: { enabled: false }
+  web: { hpa: { enabled: false }, replicas: 1, pdb: { enabled: false } }
+
+worker:
+  lanes:
+    fast: { enabled: false }
+    batch: { enabled: false }
+    flow: { minReplicas: 1, maxReplicas: 4, pdb: { enabled: false, minAvailable: 0 } }

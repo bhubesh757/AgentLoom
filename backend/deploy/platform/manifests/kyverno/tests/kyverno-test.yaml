@@ -8,7 +8,7 @@ policies: [../pod-security.yaml]
 resources: [resources.yaml]
 variables: values.yaml
 results:
-  - { policy: agentloom-workload-rules, rule: images-from-harbor, resources: [good], kind: Pod, result: pass }
+  - { policy: agentloom-workload-rules, rule: images-from-harbor, resources: [good, good-ghcr], kind: Pod, result: pass }
   - { policy: agentloom-workload-rules, rule: images-from-harbor, resources: [from-dockerhub], kind: Pod, result: fail }
   - { policy: agentloom-workload-rules, rule: no-latest-tag, resources: [good], kind: Pod, result: pass }
   - { policy: agentloom-workload-rules, rule: no-latest-tag, resources: [latest-tag, no-tag], kind: Pod, result: fail }

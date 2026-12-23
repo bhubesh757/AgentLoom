@@ -2,20 +2,25 @@
 # Run the whole AgentLoom stack natively (no Docker) for local development and the web e2e tests:
 #   Postgres 16 + Valkey/Redis + migrations + toolgate (Rust) + api + worker + ingress (Rust) + mcp + web (vite preview).
 #
-#   scripts/dev-stack.sh up       # start everything (idempotent), prints URLs; writes $STACK_DIR/stack.env
+#   scripts/dev-stack.sh start    # (alias: up) start everything (idempotent), prints URLs; writes $STACK_DIR/stack.env
 #                                 # (a fresh Postgres start recreates the dev database: data is throwaway)
-#   scripts/dev-stack.sh down     # stop everything this script started
+#   scripts/dev-stack.sh stop     # (alias: down) stop everything this script started
 #   scripts/dev-stack.sh status   # health of each service
 #   scripts/dev-stack.sh env      # print the stack.env (source it in tests)
 #
 # Scratch (venv, cargo target, node_modules, data, logs) goes to $STACK_DIR (default /tmp/agentloom-stack).
 # Ports avoid the defaults so it can run beside other work. Every secret is a local placeholder.
 # Options: SKIP_WEB=1 (no web build/preview), SKIP_RUST=1 (no toolgate/ingress; tools + ingress SSE unavailable),
-#          TOOLGATE_BIN / INGRESS_BIN = use prebuilt binaries instead of cargo build.
+#          TOOLGATE_BIN / INGRESS_BIN = use prebuilt binaries instead of cargo build,
+#          CONTRACT_PORTS=1 (use the contract ports 8080/8081/8090/8070/9100/8088 instead of the offset defaults),
+#          UV_PROJECT_ENVIRONMENT / CARGO_TARGET_DIR (reuse an existing venv / cargo target dir).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STACK_DIR="${STACK_DIR:-/tmp/agentloom-stack}"
+if [ "${CONTRACT_PORTS:-0}" = 1 ]; then
+  : "${API_PORT:=8080}" "${MCP_PORT:=8081}" "${TG_PORT:=8090}" "${ING_PORT:=8070}" "${WORKER_METRICS_PORT:=9100}" "${WEB_PORT:=8088}"
+fi
 PG_PORT="${PG_PORT:-55470}"
 REDIS_PORT="${REDIS_PORT:-56370}"
 API_PORT="${API_PORT:-18080}"
@@ -28,8 +33,8 @@ HOST=127.0.0.1
 WEB_ORIGIN="http://localhost:$WEB_PORT"
 
 LOGS="$STACK_DIR/logs"; PIDS="$STACK_DIR/pids"
-VENV="$STACK_DIR/venv"
-export UV_PROJECT_ENVIRONMENT="$VENV" PYTHONPYCACHEPREFIX="$STACK_DIR/pycache" CARGO_TARGET_DIR="$STACK_DIR/target"
+VENV="${UV_PROJECT_ENVIRONMENT:-$STACK_DIR/venv}"
+export UV_PROJECT_ENVIRONMENT="$VENV" PYTHONPYCACHEPREFIX="$STACK_DIR/pycache" CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$STACK_DIR/target}"
 
 # Local-only placeholders (not secrets).
 SERVICE_TOKEN="dev-stack-service-token-change-me"
@@ -165,7 +170,7 @@ API_URL=http://localhost:$API_PORT
 INGRESS_URL=$(running ingress && echo "http://localhost:$ING_PORT")
 MCP_URL=$(running mcp && echo "http://localhost:$MCP_PORT/mcp")
 TOOLGATE_URL=$(running toolgate && echo "http://$HOST:$TG_PORT")
-WEB_URL=$( [ "${SKIP_WEB:-0}" != 1 ] && echo "http://localhost:$WEB_PORT")
+WEB_URL=$(running web && echo "http://localhost:$WEB_PORT")
 DATABASE_URL=$DB_URL
 REDIS_URL=$REDIS_URL
 ENV
@@ -191,9 +196,9 @@ status() {
 }
 
 case "${1:-}" in
-  up) up ;;
-  down) down ;;
+  up|start) up ;;
+  down|stop) down ;;
   status) status ;;
   env) cat "$STACK_DIR/stack.env" ;;
-  *) echo "usage: $0 up|down|status|env" >&2; exit 2 ;;
+  *) echo "usage: $0 start|stop|status|env  (aliases: up, down)" >&2; exit 2 ;;
 esac

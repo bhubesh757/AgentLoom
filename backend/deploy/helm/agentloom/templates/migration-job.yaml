@@ -3,7 +3,10 @@
 {{- $m := .Values.migrations }}
 {{- $img := .Values.image.python }}
 {{- $ctx := dict "root" $ "name" "migrate" }}
-{{- if .Values.externalSecrets.enabled }}
+{{- $hook := include "agentloom.migrationHook" . }}
+{{- $secretName := include "agentloom.envSecretName" . }}
+{{- if and $hook (include "agentloom.esoOn" .) }}
+{{- $secretName = printf "%s-migrate" $fn }}
 # Hook-scoped ExternalSecret so the migration can run before the release's own resources exist
 # (pre-install). before-hook-creation keeps it between releases; ESO owns the Secret it makes.
 apiVersion: {{ .Values.externalSecrets.apiVersion }}
@@ -32,6 +35,26 @@ spec:
     - secretKey: AL_APP_DB_PASSWORD
       remoteRef: { key: {{ .Values.externalSecrets.remoteKey }}, property: app_db_password }
 ---
+{{- else if and $hook .Values.secrets.create }}
+{{- $secretName = printf "%s-migrate" $fn }}
+{{- $data := include "agentloom.secretData" . | fromYaml }}
+# Hook-scoped copy of the migration keys: the release's own Secret does not exist yet at pre-install.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $fn }}-migrate
+  labels:
+    {{- include "agentloom.componentLabels" $ctx | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+type: Opaque
+stringData:
+  AL_DATABASE_MIGRATION_URL: {{ get $data "AL_DATABASE_MIGRATION_URL" | quote }}
+  AL_DATABASE_URL: {{ get $data "AL_DATABASE_URL" | quote }}
+  AL_APP_DB_PASSWORD: {{ get $data "AL_APP_DB_PASSWORD" | quote }}
+---
 {{- end }}
 apiVersion: batch/v1
 kind: Job
@@ -40,10 +63,12 @@ metadata:
   name: {{ $fn }}-migrate-{{ .Release.Revision }}
   labels:
     {{- include "agentloom.componentLabels" $ctx | nindent 4 }}
+  {{- if $hook }}
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
     helm.sh/hook-weight: "0"
     helm.sh/hook-delete-policy: before-hook-creation
+  {{- end }}
 spec:
   backoffLimit: {{ $m.backoffLimit }}
   activeDeadlineSeconds: {{ $m.activeDeadlineSeconds }}
@@ -71,7 +96,7 @@ spec:
             - { name: AL_ENV, value: {{ .Values.global.env | quote }} }
           envFrom:
             - secretRef:
-                name: {{ if .Values.externalSecrets.enabled }}{{ $fn }}-migrate{{ else }}{{ include "agentloom.envSecretName" . }}{{ end }}
+                name: {{ $secretName }}
           resources:
             {{- toYaml $m.resources | nindent 12 }}
           securityContext:

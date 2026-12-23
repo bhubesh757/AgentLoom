@@ -1,0 +1,58 @@
+# Keycloak for ANY Kubernetes cluster (k3s single server, EKS, GKE, AKS) with the codecentric
+# "keycloakx" chart. The full k3s platform installs Keycloak through Argo CD instead (deploy/platform).
+#
+#   helm repo add codecentric https://codecentric.github.io/helm-charts
+#   helm upgrade --install keycloak codecentric/keycloakx --version 7.4.1 -n keycloak \
+#     -f deploy/keycloak/keycloakx-values.yaml \
+#     --set agentloomDomain=<your domain> --set database.hostname=<postgres host>
+# Needs (docs/deploy/<target>.md): Secret keycloak-admin {username,password}, Secret keycloak-db {password},
+# ConfigMap keycloak-realm-agentloom (helm install keycloak-realm deploy/keycloak ...), a Postgres database
+# "keycloak". The service name keycloak-keycloakx-http matches the AgentLoom chart's default JWKS URL.
+agentloomDomain: ""            # REQUIRED; Keycloak answers on https://auth.<agentloomDomain>
+replicas: 1
+command: ["/opt/keycloak/bin/kc.sh", "start", "--import-realm"]
+http: { relativePath: "/" }
+proxy: { enabled: true, mode: xforwarded }
+database:
+  vendor: postgres
+  hostname: ""                 # REQUIRED, e.g. agentloom-postgres.agentloom.svc (bundled) or the managed DB host
+  port: 5432
+  database: keycloak
+  username: keycloak           # bundled Postgres: agentloom (the owner role)
+  existingSecret: keycloak-db
+  existingSecretKey: password
+extraEnv: |
+  - name: KC_HOSTNAME
+    value: "https://auth.{{ .Values.agentloomDomain }}"
+  - name: KC_HEALTH_ENABLED
+    value: "true"
+  - name: KC_METRICS_ENABLED
+    value: "true"
+  - name: KC_BOOTSTRAP_ADMIN_USERNAME
+    valueFrom: { secretKeyRef: { name: keycloak-admin, key: username } }
+  - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+    valueFrom: { secretKeyRef: { name: keycloak-admin, key: password } }
+extraVolumes: |
+  - name: realm
+    configMap: { name: keycloak-realm-agentloom }
+extraVolumeMounts: |
+  - name: realm
+    mountPath: /opt/keycloak/data/import
+    readOnly: true
+# Gateway API clusters (EKS/GKE/AKS profiles): leave this off, deploy/k8s-addons/edge routes auth.<domain>.
+# k3s single server (Traefik): --set ingress.enabled=true --set ingress.ingressClassName=traefik
+ingress:
+  enabled: false
+  ingressClassName: traefik
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+  rules:
+    - host: "auth.{{ .Values.agentloomDomain }}"
+      paths:
+        - { path: /, pathType: Prefix }
+  tls:
+    - hosts: ["auth.{{ .Values.agentloomDomain }}"]
+      secretName: keycloak-tls
+resources:
+  requests: { cpu: 250m, memory: 768Mi }
+  limits: { memory: 1536Mi }

@@ -62,6 +62,15 @@ def lane_stream(lane: str) -> str:
     return RUNS_STREAM if lane in ("all", "", None) else f"{RUNS_STREAM}:{lane}"
 
 
+def route_stream(lane: str, enabled: list[str]) -> str:
+    """Stream for a run tagged ``lane`` when lane routing is on. A lane without workers falls back to
+    ``flow`` (then to the first enabled lane), so a run is never parked on a stream nobody reads."""
+    if lane in enabled and lane in LANES:
+        return lane_stream(lane)
+    fallback = "flow" if "flow" in enabled else next((x for x in enabled if x in LANES), "flow")
+    return lane_stream(fallback)
+
+
 def make_worker_id() -> str:
     return f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
 
@@ -155,7 +164,7 @@ class Worker:
             for r in rows:
                 msg = {"topic": r.topic, "outbox_id": r.id, "tenant_id": str(r.tenant_id), **r.payload}
                 lane = str(r.payload.get("lane") or "flow")
-                target = lane_stream(lane) if self.settings.lane_routing and lane in LANES else RUNS_STREAM
+                target = route_stream(lane, self.settings.lanes_enabled) if self.settings.lane_routing else RUNS_STREAM
                 await self.redis.xadd(target, {"data": json.dumps(msg, default=str)})
             await outbox.mark_published(db, [r.id for r in rows])
         OUTBOX_RELAYED.inc(len(rows))
@@ -208,11 +217,28 @@ class Worker:
 
     async def _guarded(self, msg_id: str, fields: dict[str, Any], deliveries: int) -> None:
         async with self.slots:
+            keepalive = asyncio.create_task(self._keep_claimed(msg_id))
             try:
                 await self.handle(msg_id, fields, deliveries)
             except Exception:
                 WORKER_MESSAGES.labels("?", "error").inc()
                 log.exception("message handling failed; it stays pending for redelivery", extra={"msg_id": msg_id})
+            finally:
+                keepalive.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await keepalive
+
+    async def _keep_claimed(self, msg_id: str) -> None:
+        """While a message is being handled, re-claim it (JUSTID: no delivery count bump) well before
+        ``AL_WORKER_CLAIM_IDLE_MS``, so other workers do not XAUTOCLAIM a long, healthy run and
+        dead-letter it after ``AL_WORKER_MAX_DELIVERIES`` reclaims (review R-5)."""
+        every = max(0.05, self.settings.worker_claim_idle_ms / 3000)
+        while True:
+            await asyncio.sleep(every)
+            try:
+                await self.redis.xclaim(self.stream, RUNS_GROUP, self.worker_id, 0, [msg_id], justid=True)
+            except Exception:
+                log.debug("keep-claim failed", exc_info=True, extra={"msg_id": msg_id})
 
     async def handle(self, msg_id: str, fields: dict[str, Any], deliveries: int) -> str:
         try:
@@ -223,6 +249,9 @@ class Worker:
             await self._dead_letter(msg_id, fields, "malformed message", None)
             return "dlq"
         if deliveries > self.settings.worker_max_deliveries:
+            if await store.lease_active(tenant_id, run_id):  # alive elsewhere: a duplicate, not poison
+                WORKER_MESSAGES.labels(topic, "busy").inc()
+                return BUSY
             await self._dead_letter(msg_id, fields, f"delivered {deliveries} times", (run_id, tenant_id))
             return "dlq"
         if topic == outbox.TOPIC_RUN_CANCEL:
@@ -306,13 +335,18 @@ class Worker:
         OUTBOX_LAG.set(lag)
         APPROVALS_PENDING.set(int(row.pending))
         APPROVALS_OLDEST_AGE.set(float(row.oldest_age_s or 0.0))
-        depth = 0
-        try:
-            groups: Any = await self.redis.xinfo_groups(self.stream)
-            for g in groups:
-                if g.get("name") == RUNS_GROUP:
-                    depth = int(g.get("pending") or 0) + int(g.get("lag") or 0)
-        except Exception:
-            log.debug("xinfo groups failed", exc_info=True)
-        QUEUE_DEPTH.set(depth)
+        # one series per run stream (B-DEP-5): al:runs, or al:runs:<lane> with lane routing
+        streams = {self.stream}
+        if self.settings.lane_routing:
+            streams |= {lane_stream(x) for x in self.settings.lanes_enabled if x in LANES}
+        for stream in sorted(streams):
+            depth = 0
+            try:
+                groups: Any = await self.redis.xinfo_groups(stream)
+                for g in groups:
+                    if g.get("name") == RUNS_GROUP:
+                        depth = int(g.get("pending") or 0) + int(g.get("lag") or 0)
+            except Exception:
+                log.debug("xinfo groups failed for %s", stream, exc_info=True)
+            QUEUE_DEPTH.labels(stream).set(depth)
         return 0

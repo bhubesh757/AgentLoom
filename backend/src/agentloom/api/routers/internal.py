@@ -109,6 +109,7 @@ async def fire(trigger_id: uuid.UUID, body: FireIn) -> FireOut:
                 tenant_id=trig.tenant_id,
                 flow_id=flow.id,
                 flow_version=flow.version,
+                definition=dict(flow.definition),  # snapshot: later edits do not change this run
                 status="queued",
                 input=run_input,
                 idempotency_key=key,

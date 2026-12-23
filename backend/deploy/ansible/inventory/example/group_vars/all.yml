@@ -23,4 +23,4 @@ k3s_etcd_s3_secret_key: "{{ vault_etcd_s3_secret_key | default('change-me') }}"
 argocd_chart_version: 10.20.13
 platform_repo_url: https://github.com/bhubesh757/AgentLoom.git
 platform_repo_revision: main
-platform_repo_path: backend/deploy/platform
+platform_repo_path: deploy/platform

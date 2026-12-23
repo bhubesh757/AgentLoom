@@ -2,8 +2,13 @@
 # after the GitHub `production` environment approval in deploy.yml.
 global:
   env: prod
+  # REQUIRED: replace with your real domain (placeholders are refused at install time).
+  # Hosts become app./api./mcp./auth.<domain>.
   domain: agentloom.example.com
-  imagePullSecrets: [{ name: harbor-pull }]
+  # Same registry CI pushes to (GitHub variable REGISTRY). Self-hosted: harbor.<domain>/agentloom
+  # with imagePullSecrets: [{ name: harbor-pull }] (robot account synced by External Secrets).
+  imageRegistry: ghcr.io/bhubesh757/agentloom
+  imagePullSecrets: []
 
 image:
   python:
@@ -17,9 +22,7 @@ image:
 
 config:
   authMode: oidc
-  oidcIssuer: "https://auth.agentloom.example.com/realms/agentloom"
   oidcAudience: "agentloom-api"
-  corsOrigins: "https://app.agentloom.example.com"
   llm:
     defaultProvider: openai_compatible      # Ollama (CPU) by default; point at vLLM on GPU nodes
     baseUrl: "http://ollama.llm.svc:11434/v1"
@@ -67,8 +70,3 @@ worker:
 rollouts:
   enabled: true
 
-gateway:
-  hosts:
-    app: app.agentloom.example.com
-    api: api.agentloom.example.com
-    mcp: mcp.agentloom.example.com

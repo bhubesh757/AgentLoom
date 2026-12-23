@@ -21,7 +21,7 @@ slos:
       labels: { category: availability }
       annotations:
         summary: "API availability SLO (99.9 %) error budget is burning fast"
-        runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/api-availability-burn.md"
+        runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/docs/runbooks/api-availability-burn.md"
       page_alert: { labels: { severity: critical } }
       ticket_alert: { labels: { severity: warning } }
 
@@ -43,7 +43,7 @@ slos:
       labels: { category: latency }
       annotations:
         summary: "API p95 latency SLO (300 ms) error budget is burning"
-        runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/api-latency-burn.md"
+        runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/docs/runbooks/api-latency-burn.md"
       page_alert: { labels: { severity: critical } }
       ticket_alert: { labels: { severity: warning } }
 
@@ -66,7 +66,7 @@ slos:
       labels: { category: latency }
       annotations:
         summary: "Run start latency SLO (p95 < 5 s) error budget is burning"
-        runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/run-start-burn.md"
+        runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/docs/runbooks/run-start-burn.md"
       page_alert: { labels: { severity: critical } }
       ticket_alert: { labels: { severity: warning } }
 
@@ -88,7 +88,7 @@ slos:
       labels: { category: latency }
       annotations:
         summary: "Toolgate native p99 < 50 ms SLO error budget is burning"
-        runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/toolgate-latency-burn.md"
+        runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/docs/runbooks/toolgate-latency-burn.md"
       page_alert: { labels: { severity: critical } }
       ticket_alert: { labels: { severity: warning } }
 
@@ -104,6 +104,6 @@ slos:
       labels: { category: freshness }
       annotations:
         summary: "Outbox lag SLO (< 10 s) error budget is burning"
-        runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/outbox-lag.md"
+        runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/docs/runbooks/outbox-lag.md"
       page_alert: { labels: { severity: critical } }
       ticket_alert: { labels: { severity: warning } }

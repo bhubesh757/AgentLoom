@@ -1,0 +1,85 @@
+{{- if not .Values.domain }}{{ fail "domain is required (--set domain=agentloom.mycompany.com)" }}{{ end }}
+{{- if not .Values.acmeEmail }}{{ fail "acmeEmail is required (--set acmeEmail=you@mycompany.com)" }}{{ end }}
+{{- if regexMatch "(^|\\.)example\\.(com|org|net)$" .Values.domain }}{{ fail "use your real domain, not an example domain" }}{{ end }}
+{{- $d := .Values.domain }}
+{{- $hosts := list (printf "app.%s" $d) (printf "api.%s" $d) (printf "mcp.%s" $d) (printf "auth.%s" $d) }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: {{ .Values.gatewayClassName }}
+spec:
+  controllerName: {{ .Values.controllerName }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: public
+  namespace: {{ .Release.Namespace }}
+spec:
+  gatewayClassName: {{ .Values.gatewayClassName }}
+  listeners:
+    - name: http
+      port: 80
+      protocol: HTTP
+      allowedRoutes: { namespaces: { from: All } }
+    - name: https
+      port: 443
+      protocol: HTTPS
+      tls:
+        mode: Terminate
+        certificateRefs: [{ kind: Secret, name: {{ .Values.tlsSecretName }} }]
+      allowedRoutes: { namespaces: { from: All } }
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: {{ .Values.issuerName }}
+spec:
+  acme:
+    server: {{ .Values.acmeServer }}
+    email: {{ .Values.acmeEmail | quote }}
+    privateKeySecretRef: { name: {{ .Values.issuerName }}-account }
+    solvers:
+      - http01:
+          gatewayHTTPRoute:
+            parentRefs: [{ name: public, namespace: {{ .Release.Namespace }}, kind: Gateway, sectionName: http }]
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ .Values.tlsSecretName }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  secretName: {{ .Values.tlsSecretName }}
+  issuerRef: { kind: ClusterIssuer, name: {{ .Values.issuerName }} }
+  dnsNames:
+    {{- range $hosts }}
+    - {{ . | quote }}
+    {{- end }}
+---
+# Plain HTTP only redirects to HTTPS (the ACME challenge route cert-manager adds is more specific and wins).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: http-to-https
+  namespace: {{ .Release.Namespace }}
+spec:
+  parentRefs: [{ name: public, sectionName: http }]
+  hostnames: {{ toJson $hosts }}
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect: { scheme: https, statusCode: 301 }
+{{- if .Values.keycloak.enabled }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: keycloak
+  namespace: {{ .Values.keycloak.namespace }}
+spec:
+  parentRefs: [{ name: public, namespace: {{ .Release.Namespace }}, sectionName: https }]
+  hostnames: [{{ printf "auth.%s" $d | quote }}]
+  rules:
+    - backendRefs: [{ name: {{ .Values.keycloak.service }}, port: {{ .Values.keycloak.port }} }]
+{{- end }}

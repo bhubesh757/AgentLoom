@@ -28,7 +28,7 @@ RUN_DURATION = Histogram("al_run_duration_seconds", "Run wall time", buckets=(0.
 RUN_STEPS = Counter("al_run_steps_total", "Run steps", ["node_type", "status"])
 APPROVALS_PENDING = Gauge("al_approvals_pending", "Pending approvals (all tenants)")
 OUTBOX_LAG = Gauge("al_outbox_lag_seconds", "Age of the oldest unpublished outbox row")
-QUEUE_DEPTH = Gauge("al_queue_depth", "Entries pending in al:runs for the engine group")
+QUEUE_DEPTH = Gauge("al_queue_depth", "Entries waiting or unacked in a run stream for the engine group", ["stream"])
 LLM_TOKENS = Counter("al_llm_tokens_total", "LLM tokens", ["provider", "direction"])
 LLM_COST = Counter("al_llm_cost_usd_total", "LLM cost in USD", ["provider"])
 LLM_REQUESTS = Counter("al_llm_requests_total", "LLM provider calls", ["provider", "outcome"])

@@ -67,6 +67,35 @@ async def test_relay_lanes_and_payload(client, team, settings, saver) -> None:  
     await r.aclose()
 
 
+async def test_relay_sends_lanes_without_workers_to_flow(client, team, settings, saver) -> None:  # type: ignore[no-untyped-def]
+    """Small Helm profiles run only the flow lane: agent runs (tagged fast) must still be consumed."""
+    r = FakeAsyncRedis(decode_responses=True)
+    s = settings.model_copy(update={"lane_routing": True, "worker_lane": "flow", "lanes_enabled": ["flow"]})
+    w = Worker(s, redis=r, engine=make_engine(s, r, checkpointer=saver))
+    await w.ensure_groups()
+    h = team["owner"]["headers"]
+    agent_run = await start_run(client, h, agent=team["triage"], input={"text": "x"})
+    while await w.relay_once():
+        pass
+    assert await r.xlen("al:runs:fast") == 0
+    flow = [json.loads(f["data"]) for _, f in await r.xrange("al:runs:flow")]
+    assert agent_run in [m["run_id"] for m in flow]
+    await w.consume_once(block_ms=None, wait=True)
+    assert (await run_of(client, h, agent_run))["status"] == "succeeded"
+    await w.update_gauges()
+    assert REGISTRY.get_sample_value("al_queue_depth", {"stream": "al:runs:flow"}) == 0
+    await r.aclose()
+
+
+def test_route_stream_fallbacks() -> None:
+    from agentloom.worker.main import route_stream
+
+    assert route_stream("fast", ["fast", "flow", "batch"]) == "al:runs:fast"
+    assert route_stream("fast", ["flow"]) == "al:runs:flow"
+    assert route_stream("batch", ["fast"]) == "al:runs:fast"
+    assert route_stream("bogus", ["flow", "batch"]) == "al:runs:flow"
+
+
 async def test_poison_and_malformed_messages_go_to_dlq(client, team, settings, saver) -> None:  # type: ignore[no-untyped-def]
     r = FakeAsyncRedis(decode_responses=True)
     w = Worker(settings, redis=r, engine=make_engine(settings, r, checkpointer=saver))
@@ -102,7 +131,7 @@ async def test_gauges(client, team, settings, saver) -> None:  # type: ignore[no
     assert REGISTRY.get_sample_value("al_outbox_lag_seconds") >= 0
     await w.relay_once()
     await w.update_gauges()
-    assert REGISTRY.get_sample_value("al_queue_depth") >= 1
+    assert REGISTRY.get_sample_value("al_queue_depth", {"stream": "al:runs"}) >= 1
     assert REGISTRY.get_sample_value("al_run_start_latency_seconds_count") >= 1
     await r.aclose()
 
@@ -211,4 +240,31 @@ async def test_real_loop_on_redis_server(client, team, settings, saver, real_red
     await asyncio.wait_for(task, 15)
     events = await r.xrange(f"al:events:{run_id}")
     assert json.loads(events[-1][1]["data"])["type"] == "done"
+    await r.aclose()
+
+
+async def test_a_long_message_is_kept_claimed(settings, saver) -> None:  # type: ignore[no-untyped-def]
+    """Review R-5: a healthy long run must not be XAUTOCLAIMed (and later dead-lettered) by other workers."""
+    r = FakeAsyncRedis(decode_responses=True)
+    s = settings.model_copy(update={"worker_claim_idle_ms": 300})
+    a = Worker(s, redis=r, engine=make_engine(s, r, checkpointer=saver), worker_id="a")
+    b = Worker(s, redis=r, engine=make_engine(s, r, checkpointer=saver), worker_id="b")
+    await a.ensure_groups()
+    await r.xadd("al:runs", {"data": json.dumps({"topic": "noop", "run_id": "x", "tenant_id": "y"})})
+    started = asyncio.Event()
+
+    async def slow(msg_id: str, fields: dict[str, Any], deliveries: int) -> str:
+        started.set()
+        await asyncio.sleep(1.2)
+        return "ok"
+
+    a.handle = slow  # type: ignore[method-assign]
+    await a.consume_once(block_ms=None)
+    await started.wait()
+    claimed = 0
+    for _ in range(4):
+        await asyncio.sleep(0.3)
+        claimed += await b.reclaim_once()
+    assert claimed == 0
+    await asyncio.gather(*a.inflight, return_exceptions=True)
     await r.aclose()

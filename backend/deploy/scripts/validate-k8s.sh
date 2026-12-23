@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Validate every Kubernetes artefact: app chart (3 value sets), platform app-of-apps + its two small
+# Validate every Kubernetes artefact: app chart (every profile, via validate-deploy.sh), platform app-of-apps + its two small
 # charts, Keycloak realm chart, Argo CD manifests, Kyverno policies (+ our chart against them), and every
 # pinned upstream chart rendered with our values. Needs helm, kubeconform, kyverno, python3 + PyYAML.
 # Usage (from backend/): bash deploy/scripts/validate-k8s.sh [--skip-fetch]
@@ -17,11 +17,8 @@ if [[ "${1:-}" != "--skip-fetch" ]]; then
 fi
 python3 deploy/scripts/platform_charts.py schemas --env staging
 
-echo "== app chart"
-for f in values.yaml values-staging.yaml values-prod.yaml; do
-  helm lint deploy/helm/agentloom --strict --kube-version "$KUBE" -f "deploy/helm/agentloom/$f"
-  helm template agentloom deploy/helm/agentloom --kube-version "$KUBE" -f "deploy/helm/agentloom/$f" | kc -
-done
+echo "== app chart (every profile + guards): deploy/scripts/validate-deploy.sh"
+CRD_SCHEMAS="$CRD_SCHEMAS" KUBE="$KUBE" bash deploy/scripts/validate-deploy.sh
 echo "== small charts (cluster config, data, keycloak realm)"
 for c in deploy/platform/manifests/cluster deploy/platform/manifests/data deploy/keycloak; do
   helm lint "$c" --strict && helm template x "$c" | kc -
@@ -35,6 +32,7 @@ echo "== Argo CD + Kyverno manifests"
 kc deploy/argocd deploy/platform/manifests/kyverno/verify-images.yaml deploy/platform/manifests/kyverno/pod-security.yaml
 kyverno test deploy/platform/manifests/kyverno/tests
 helm template agentloom deploy/helm/agentloom --kube-version "$KUBE" -n agentloom-prod -f deploy/helm/agentloom/values-prod.yaml \
+  --set global.domain=agentloom.test --api-versions argoproj.io/v1alpha1/Rollout \
   | python3 -c 'import sys,yaml
 docs=[d for d in yaml.safe_load_all(sys.stdin) if d and d["kind"] in ("Deployment","Rollout","Job")]
 for d in docs:

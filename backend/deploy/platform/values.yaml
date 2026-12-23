@@ -9,7 +9,7 @@ global:
   domain: staging.agentloom.example.com
   repoURL: https://github.com/bhubesh757/AgentLoom.git
   revision: main
-  manifestsPath: backend/deploy
+  manifestsPath: deploy                    # repo root = this backend folder
   harbor: harbor.example.internal          # placeholder registry host (TLS via cert-manager)
   minio:
     endpoint: http://minio.minio.svc:9000   # in-cluster MinIO (app data, Loki, Tempo, Langfuse)

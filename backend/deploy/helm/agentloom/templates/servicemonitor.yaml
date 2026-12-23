@@ -1,4 +1,4 @@
-{{- if .Values.monitoring.serviceMonitor.enabled }}
+{{- if and .Values.monitoring.serviceMonitor.enabled (include "agentloom.promOperatorOn" .) }}
 {{- range $name, $c := (include "agentloom.components" . | fromYaml) }}
 {{- if and $c.service.enabled $c.metricsPath }}
 {{- $ctx := dict "root" $ "name" $name "c" $c }}

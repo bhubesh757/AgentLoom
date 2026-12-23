@@ -68,6 +68,7 @@ async def start_run(
     try:
         async with tenant_session(principal.tenant_id) as db:
             flow_version: int | None = None
+            snapshot: dict[str, Any] | None = None  # the definition this run executes (review R-7)
             if body.flow_id is not None:
                 flow = (
                     await db.execute(select(Flow).where(Flow.id == body.flow_id, Flow.deleted_at.is_(None)))
@@ -76,7 +77,7 @@ async def start_run(
                     raise NotFound(f"Flow {body.flow_id} not found.")
                 if flow.status != "published":
                     raise Conflict("Publish the flow before running it.")
-                flow_version = flow.version
+                flow_version, snapshot = flow.version, dict(flow.definition)
             else:
                 agent = (
                     await db.execute(select(Agent.id).where(Agent.id == body.agent_id, Agent.deleted_at.is_(None)))
@@ -89,6 +90,7 @@ async def start_run(
                 flow_id=body.flow_id,
                 agent_id=body.agent_id,
                 flow_version=flow_version,
+                definition=snapshot,
                 status="queued",
                 input=body.input,
                 idempotency_key=idempotency_key,

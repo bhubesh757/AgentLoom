@@ -1,5 +1,6 @@
 {{- /* One ScaledObject per component with keda.enabled: worker lanes (Valkey stream lag) and the
       Rust ingress (Prometheus request rate / open SSE streams). KEDA owns the HPA; CPU is a floor. */}}
+{{- if include "agentloom.kedaOn" . }}
 {{- $comps := include "agentloom.components" . | fromYaml }}
 {{- $needAuth := false }}
 {{- range $name, $c := $comps }}{{ if and $c.keda $c.keda.enabled $c.keda.stream }}{{ $needAuth = true }}{{ end }}{{ end }}
@@ -77,5 +78,6 @@ spec:
       metadata:
         value: {{ $k.cpu | quote }}
     {{- end }}
+{{- end }}
 {{- end }}
 {{- end }}

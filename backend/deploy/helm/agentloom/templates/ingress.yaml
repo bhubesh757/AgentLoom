@@ -1,40 +1,55 @@
 {{- if .Values.ingress.enabled }}
-{{- /* Legacy path (dev clusters with ingress-nginx). Production uses httproute.yaml (Envoy Gateway). */}}
+{{- /* Classic Ingress: ingress-nginx (EKS/GKE/AKS/any), AKS app routing (nginx), Traefik on k3s.
+      Envoy Gateway users set gateway.enabled instead (httproute.yaml). */}}
 {{- $fn := include "agentloom.fullname" . }}
 {{- $c := .Values.components }}
+{{- $i := .Values.ingress }}
+{{- $appHost := include "agentloom.host" (dict "root" . "name" "app") }}
+{{- $apiHost := include "agentloom.host" (dict "root" . "name" "api") }}
+{{- $mcpHost := include "agentloom.host" (dict "root" . "name" "mcp") }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: {{ $fn }}
   labels:
     {{- include "agentloom.labels" . | nindent 4 }}
+  {{- if or $i.clusterIssuer $i.annotations }}
   annotations:
-    cert-manager.io/cluster-issuer: {{ .Values.ingress.clusterIssuer | quote }}
-    nginx.ingress.kubernetes.io/ssl-redirect: "true"
-    nginx.ingress.kubernetes.io/use-regex: "true"
-    {{- range $k, $v := .Values.ingress.annotations }}
+    {{- with $i.clusterIssuer }}
+    cert-manager.io/cluster-issuer: {{ . | quote }}
+    {{- end }}
+    {{- range $k, $v := $i.annotations }}
     {{- if $v }}
     {{ $k }}: {{ $v | quote }}
     {{- end }}
     {{- end }}
+  {{- end }}
 spec:
-  ingressClassName: {{ .Values.ingress.className }}
+  {{- with $i.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if $i.tls }}
   tls:
-    - secretName: {{ .Values.ingress.tlsSecretName }}
+    - secretName: {{ $i.tlsSecretName }}
       hosts:
-        - {{ .Values.ingress.hosts.api | quote }}
-        - {{ .Values.ingress.hosts.app | quote }}
-        {{- if $c.mcp.enabled }}
-        - {{ .Values.ingress.hosts.mcp | quote }}
+        - {{ $apiHost | quote }}
+        {{- if $c.web.enabled }}
+        - {{ $appHost | quote }}
         {{- end }}
+        {{- if $c.mcp.enabled }}
+        - {{ $mcpHost | quote }}
+        {{- end }}
+  {{- end }}
   rules:
-    - host: {{ .Values.ingress.hosts.api | quote }}
+    - host: {{ $apiHost | quote }}
       http:
         paths:
           {{- if $c.ingress.enabled }}
-          - path: /v1/runs/[0-9a-fA-F-]+/events
+          {{- if $i.sseRegex }}
+          - path: {{ $i.ssePath }}
             pathType: ImplementationSpecific
             backend: { service: { name: {{ $fn }}-ingress, port: { name: http } } }
+          {{- end }}
           - path: /hooks
             pathType: Prefix
             backend: { service: { name: {{ $fn }}-ingress, port: { name: http } } }
@@ -46,7 +61,7 @@ spec:
             pathType: Exact
             backend: { service: { name: {{ $fn }}-api, port: { name: http } } }
     {{- if $c.web.enabled }}
-    - host: {{ .Values.ingress.hosts.app | quote }}
+    - host: {{ $appHost | quote }}
       http:
         paths:
           - path: /
@@ -54,7 +69,7 @@ spec:
             backend: { service: { name: {{ $fn }}-web, port: { name: http } } }
     {{- end }}
     {{- if $c.mcp.enabled }}
-    - host: {{ .Values.ingress.hosts.mcp | quote }}
+    - host: {{ $mcpHost | quote }}
       http:
         paths:
           - path: /mcp

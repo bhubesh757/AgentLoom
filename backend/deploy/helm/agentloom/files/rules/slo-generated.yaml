@@ -189,7 +189,7 @@ groups:
       severity: critical
       sloth_severity: page
     annotations:
-      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/api-availability-burn.md
+      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/docs/runbooks/api-availability-burn.md
       summary: API availability SLO (99.9 %) error budget is burning fast
       title: (page) {{$labels.sloth_service}} {{$labels.sloth_slo}} SLO error budget
         burn rate is too fast.
@@ -211,7 +211,7 @@ groups:
       severity: warning
       sloth_severity: ticket
     annotations:
-      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/api-availability-burn.md
+      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/docs/runbooks/api-availability-burn.md
       summary: API availability SLO (99.9 %) error budget is burning fast
       title: (ticket) {{$labels.sloth_service}} {{$labels.sloth_slo}} SLO error budget
         burn rate is too fast.
@@ -437,7 +437,7 @@ groups:
       severity: critical
       sloth_severity: page
     annotations:
-      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/api-latency-burn.md
+      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/docs/runbooks/api-latency-burn.md
       summary: API p95 latency SLO (300 ms) error budget is burning
       title: (page) {{$labels.sloth_service}} {{$labels.sloth_slo}} SLO error budget
         burn rate is too fast.
@@ -459,7 +459,7 @@ groups:
       severity: warning
       sloth_severity: ticket
     annotations:
-      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/api-latency-burn.md
+      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/docs/runbooks/api-latency-burn.md
       summary: API p95 latency SLO (300 ms) error budget is burning
       title: (ticket) {{$labels.sloth_service}} {{$labels.sloth_slo}} SLO error budget
         burn rate is too fast.
@@ -685,7 +685,7 @@ groups:
       severity: critical
       sloth_severity: page
     annotations:
-      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/run-start-burn.md
+      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/docs/runbooks/run-start-burn.md
       summary: Run start latency SLO (p95 < 5 s) error budget is burning
       title: (page) {{$labels.sloth_service}} {{$labels.sloth_slo}} SLO error budget
         burn rate is too fast.
@@ -707,7 +707,7 @@ groups:
       severity: warning
       sloth_severity: ticket
     annotations:
-      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/run-start-burn.md
+      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/docs/runbooks/run-start-burn.md
       summary: Run start latency SLO (p95 < 5 s) error budget is burning
       title: (ticket) {{$labels.sloth_service}} {{$labels.sloth_slo}} SLO error budget
         burn rate is too fast.
@@ -933,7 +933,7 @@ groups:
       severity: critical
       sloth_severity: page
     annotations:
-      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/toolgate-latency-burn.md
+      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/docs/runbooks/toolgate-latency-burn.md
       summary: Toolgate native p99 < 50 ms SLO error budget is burning
       title: (page) {{$labels.sloth_service}} {{$labels.sloth_slo}} SLO error budget
         burn rate is too fast.
@@ -955,7 +955,7 @@ groups:
       severity: warning
       sloth_severity: ticket
     annotations:
-      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/toolgate-latency-burn.md
+      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/docs/runbooks/toolgate-latency-burn.md
       summary: Toolgate native p99 < 50 ms SLO error budget is burning
       title: (ticket) {{$labels.sloth_service}} {{$labels.sloth_slo}} SLO error budget
         burn rate is too fast.
@@ -1125,7 +1125,7 @@ groups:
       severity: critical
       sloth_severity: page
     annotations:
-      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/outbox-lag.md
+      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/docs/runbooks/outbox-lag.md
       summary: Outbox lag SLO (< 10 s) error budget is burning
       title: (page) {{$labels.sloth_service}} {{$labels.sloth_slo}} SLO error budget
         burn rate is too fast.
@@ -1147,7 +1147,7 @@ groups:
       severity: warning
       sloth_severity: ticket
     annotations:
-      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/outbox-lag.md
+      runbook_url: https://github.com/bhubesh757/AgentLoom/blob/main/docs/runbooks/outbox-lag.md
       summary: Outbox lag SLO (< 10 s) error budget is burning
       title: (ticket) {{$labels.sloth_service}} {{$labels.sloth_slo}} SLO error budget
         burn rate is too fast.
