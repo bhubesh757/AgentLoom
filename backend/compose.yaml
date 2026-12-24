@@ -75,7 +75,7 @@ services:
       - ./deploy/docker/postgres-init:/docker-entrypoint-initdb.d:ro
     ports: ["127.0.0.1:5432:5432"]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U agentloom -d agentloom"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U agentloom -d agentloom"]   # TCP: the first-start init server is socket-only
       interval: 5s
       timeout: 3s
       retries: 20

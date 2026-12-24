@@ -26,13 +26,13 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
     uv sync --frozen --no-dev --no-install-project
 
-# Then the project itself
+# Then the project itself (--reinstall-package: uv's cache would otherwise reuse a wheel built from older src)
 COPY pyproject.toml uv.lock alembic.ini ./
 COPY src ./src
 COPY migrations ./migrations
 COPY docs/API.md ./docs/API.md
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-editable
+    uv sync --frozen --no-dev --no-editable --reinstall-package agentloom
 
 # ---------- runtime: slim, non-root, no build tools ----------
 FROM python:${PYTHON_VERSION}-slim-bookworm AS runtime
