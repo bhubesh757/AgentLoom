@@ -1,0 +1,172 @@
+{{- /* postgres.mode=bundled / valkey.mode=bundled: one small StatefulSet each, inside this release.
+      Meant for kind/k3d, a single k3s box or a demo. No replication, no automated backups: for real
+      data use CloudNativePG (postgres.mode=cnpg) or a managed database (postgres.mode=external). */}}
+{{- $fn := include "agentloom.fullname" . }}
+{{- $secret := include "agentloom.envSecretName" . }}
+{{- if eq .Values.postgres.mode "bundled" }}
+{{- $p := .Values.postgres.bundled }}
+{{- $ctx := dict "root" $ "name" "postgres" }}
+{{- if $p.extraDatabases }}
+# Extra databases created on the FIRST start only (empty data directory), owned by the owner role.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "agentloom.pgHost" . }}-init
+  labels: {{- include "agentloom.componentLabels" $ctx | nindent 4 }}
+data:
+  10-extra-databases.sql: |
+    {{- range $p.extraDatabases }}
+    CREATE DATABASE {{ . | quote }} OWNER {{ $p.ownerUser | quote }};
+    {{- end }}
+---
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "agentloom.pgHost" . }}
+  labels: {{- include "agentloom.componentLabels" $ctx | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "agentloom.componentSelector" $ctx | nindent 4 }}
+  ports:
+    - { name: postgres, port: 5432, targetPort: postgres, protocol: TCP }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "agentloom.pgHost" . }}
+  labels: {{- include "agentloom.componentLabels" $ctx | nindent 4 }}
+spec:
+  serviceName: {{ include "agentloom.pgHost" . }}
+  replicas: 1
+  selector:
+    matchLabels: {{- include "agentloom.componentSelector" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "agentloom.componentSelector" $ctx | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999          # "postgres" in the official image
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: postgres
+          image: "{{ $p.image.repository }}:{{ $p.image.tag }}"
+          imagePullPolicy: {{ $p.image.pullPolicy }}
+          ports: [{ name: postgres, containerPort: 5432, protocol: TCP }]
+          env:
+            - { name: POSTGRES_DB, value: {{ $p.database | quote }} }
+            - { name: POSTGRES_USER, value: {{ $p.ownerUser | quote }} }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ $secret }}, key: POSTGRES_PASSWORD } }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", {{ $p.ownerUser | quote }}, "-d", {{ $p.database | quote }}, "-h", "127.0.0.1"] }
+            periodSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            exec: { command: ["pg_isready", "-U", {{ $p.ownerUser | quote }}, "-d", {{ $p.database | quote }}, "-h", "127.0.0.1"] }
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            failureThreshold: 4
+          resources: {{- toYaml $p.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+            - { name: run, mountPath: /var/run/postgresql }
+            - { name: tmp, mountPath: /tmp }
+            {{- if $p.extraDatabases }}
+            - { name: init, mountPath: /docker-entrypoint-initdb.d, readOnly: true }
+            {{- end }}
+      volumes:
+        - { name: run, emptyDir: {} }
+        {{- if $p.extraDatabases }}
+        - { name: init, configMap: { name: {{ include "agentloom.pgHost" . }}-init } }
+        {{- end }}
+        - { name: tmp, emptyDir: { sizeLimit: 256Mi } }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.global.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources: { requests: { storage: {{ $p.storage }} } }
+{{- end }}
+{{- if eq .Values.valkey.mode "bundled" }}
+{{- $v := .Values.valkey.bundled }}
+{{- $ctx := dict "root" $ "name" "valkey" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "agentloom.valkeyHost" . }}
+  labels: {{- include "agentloom.componentLabels" $ctx | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "agentloom.componentSelector" $ctx | nindent 4 }}
+  ports:
+    - { name: redis, port: 6379, targetPort: redis, protocol: TCP }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "agentloom.valkeyHost" . }}
+  labels: {{- include "agentloom.componentLabels" $ctx | nindent 4 }}
+spec:
+  serviceName: {{ include "agentloom.valkeyHost" . }}
+  replicas: 1
+  selector:
+    matchLabels: {{- include "agentloom.componentSelector" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "agentloom.componentSelector" $ctx | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: valkey
+          image: "{{ $v.image.repository }}:{{ $v.image.tag }}"
+          imagePullPolicy: {{ $v.image.pullPolicy }}
+          # $(VALKEY_PASSWORD) is expanded by Kubernetes from the env below; noeviction keeps run streams safe.
+          args: ["valkey-server", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory-policy", "noeviction", "--dir", "/data", "--requirepass", "$(VALKEY_PASSWORD)"]
+          env:
+            - name: VALKEY_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ $secret }}, key: VALKEY_PASSWORD } }
+            - name: REDISCLI_AUTH
+              valueFrom: { secretKeyRef: { name: {{ $secret }}, key: VALKEY_PASSWORD } }
+          ports: [{ name: redis, containerPort: 6379, protocol: TCP }]
+          readinessProbe:
+            exec: { command: ["sh", "-c", "valkey-cli -a \"$VALKEY_PASSWORD\" --no-auth-warning ping | grep -q PONG"] }
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: { port: redis }
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources: {{- toYaml $v.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.global.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources: { requests: { storage: {{ $v.storage }} } }
+{{- end }}

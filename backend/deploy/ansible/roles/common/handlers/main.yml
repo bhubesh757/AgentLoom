@@ -1,0 +1,4 @@
+- name: Load modules
+  ansible.builtin.systemd_service:
+    name: systemd-modules-load
+    state: restarted

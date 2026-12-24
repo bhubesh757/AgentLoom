@@ -1,0 +1,5 @@
+# Demo user (placeholder password, must change at first login). Off in prod.
+demoUsers: true
+# Replaces agentloom-web / grafana redirect URIs from the JSON file (empty = keep the file's list).
+webRedirectUris: []
+grafanaRedirectUris: []

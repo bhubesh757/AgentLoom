@@ -1,0 +1,52 @@
+- name: Kernel hardening and k8s sysctls (k3s protect-kernel-defaults expects these)
+  ansible.builtin.template:
+    src: 90-agentloom.conf.j2
+    dest: /etc/sysctl.d/90-agentloom.conf
+    mode: "0644"
+  notify: Apply sysctl
+
+- name: SSH - keys only, no root, no forwarding
+  ansible.builtin.template:
+    src: sshd-hardening.conf.j2
+    dest: /etc/ssh/sshd_config.d/10-agentloom.conf
+    mode: "0600"
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Restart sshd
+
+- name: Host firewall (nftables, input only; k3s owns forward/nat)
+  ansible.builtin.template:
+    src: nftables.conf.j2
+    dest: /etc/nftables.conf
+    mode: "0600"
+    validate: /usr/sbin/nft -c -f %s
+  when: harden_firewall_enabled
+  notify: Reload nftables
+
+- name: Enable nftables
+  ansible.builtin.systemd_service:
+    name: nftables
+    enabled: true
+    state: started
+  when: harden_firewall_enabled
+
+- name: Install auditd and fail2ban
+  ansible.builtin.apt:
+    name: [auditd, fail2ban]
+    state: present
+
+- name: Restrict cron and su
+  ansible.builtin.file:
+    path: "{{ item }}"
+    mode: "0700"
+  loop: [/etc/cron.d, /etc/cron.daily, /etc/cron.hourly]
+
+- name: Disable unused filesystems
+  ansible.builtin.copy:
+    dest: /etc/modprobe.d/agentloom-blacklist.conf
+    content: |
+      install cramfs /bin/false
+      install freevxfs /bin/false
+      install hfs /bin/false
+      install hfsplus /bin/false
+      install udf /bin/false
+    mode: "0644"

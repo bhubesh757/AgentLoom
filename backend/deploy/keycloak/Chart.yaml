@@ -1,0 +1,5 @@
+apiVersion: v2
+name: keycloak-realm
+description: AgentLoom Keycloak realm as a ConfigMap for `kc.sh start --import-realm`. Source of truth = realm-agentloom.json (also used by docker compose).
+type: application
+version: 0.1.0

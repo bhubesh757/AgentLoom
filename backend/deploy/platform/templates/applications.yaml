@@ -1,0 +1,69 @@
+{{- $g := .Values.global }}
+{{- range $name, $a := .Values.apps }}
+{{- if $a.enabled }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ $name }}
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: agentloom-platform
+    agentloom.io/layer: {{ $a.layer | default "addon" }}
+  annotations:
+    argocd.argoproj.io/sync-wave: {{ $a.wave | default 0 | quote }}
+  finalizers: [resources-finalizer.argocd.argoproj.io]
+spec:
+  project: platform
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: {{ $a.namespace }}
+  source:
+    {{- if $a.chart }}
+    repoURL: {{ $a.repoURL | quote }}
+    chart: {{ $a.chart }}
+    targetRevision: {{ $a.version | quote }}
+    helm:
+      releaseName: {{ $a.releaseName | default $name }}
+      {{- with $a.values }}
+      valuesObject:
+        {{- tpl (toYaml .) $ | nindent 8 }}
+      {{- end }}
+    {{- else }}
+    repoURL: {{ $g.repoURL | quote }}
+    targetRevision: {{ $g.revision | quote }}
+    path: {{ printf "%s/%s" $g.manifestsPath $a.path }}
+    {{- with $a.directoryInclude }}
+    directory:
+      include: {{ . | quote }}
+    {{- end }}
+    {{- with $a.helmValues }}
+    helm:
+      valuesObject:
+        {{- tpl (toYaml .) $ | nindent 8 }}
+    {{- end }}
+    {{- end }}
+  syncPolicy:
+    {{- if ne (toString $a.autoSync) "false" }}
+    automated:
+      prune: {{ $a.prune | default false }}
+      selfHeal: true
+    {{- end }}
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply={{ $a.serverSideApply | default false }}
+      - PruneLast=true
+    {{- with $a.namespaceLabels }}
+    managedNamespaceMetadata:
+      labels:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+    retry:
+      limit: 10
+      backoff: { duration: 15s, factor: 2, maxDuration: 5m }
+  {{- with $a.ignoreDifferences }}
+  ignoreDifferences:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- end }}

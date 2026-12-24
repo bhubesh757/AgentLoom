@@ -1,0 +1,99 @@
+{{- $c := .Values.config -}}
+{{- $fn := include "agentloom.fullname" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fn }}-python
+  labels:
+    {{- include "agentloom.labels" . | nindent 4 }}
+data:
+  AL_ENV: {{ .Values.global.env | quote }}
+  AL_VERSION: {{ .Chart.AppVersion | quote }}
+  AL_TOOLGATE_URL: {{ printf "http://%s-toolgate:%v" $fn .Values.components.toolgate.port | quote }}
+  AL_AUTH_MODE: {{ $c.authMode | quote }}
+  {{- if eq $c.authMode "oidc" }}
+  AL_OIDC_ISSUER: {{ include "agentloom.oidcIssuer" . | quote }}
+  AL_OIDC_AUDIENCE: {{ $c.oidcAudience | quote }}
+  AL_OIDC_JWKS_URL: {{ include "agentloom.oidcJwksUrl" . | quote }}
+  AL_OIDC_TENANT_CLAIM: {{ $c.oidcTenantClaim | quote }}
+  {{- end }}
+  AL_CORS_ORIGINS: {{ include "agentloom.corsOrigins" . | quote }}
+  AL_LLM_DEFAULT_PROVIDER: {{ $c.llm.defaultProvider | quote }}
+  AL_LLM_BASE_URL: {{ $c.llm.baseUrl | quote }}
+  AL_LLM_MODEL: {{ $c.llm.model | quote }}
+  {{- with $c.otelEndpoint }}
+  AL_OTEL_EXPORTER_OTLP_ENDPOINT: {{ . | quote }}
+  {{- end }}
+  {{- with $c.langfuseHost }}
+  AL_LANGFUSE_HOST: {{ . | quote }}
+  {{- end }}
+  AL_LANE_ROUTING: {{ $c.laneRouting | quote }}
+  {{- $lanes := list }}
+  {{- range $name, $l := .Values.worker.lanes }}
+  {{- if and (kindIs "map" $l) $l.enabled }}
+  {{- $lanes = append $lanes $name }}
+  {{- end }}
+  {{- end }}
+  {{- /* runs tagged with a lane that has no worker go to the flow lane (review R-1) */}}
+  AL_LANES_ENABLED: {{ join "," $lanes | quote }}
+  AL_RUN_MAX_STEPS: {{ $c.runMaxSteps | quote }}
+  AL_RUN_MAX_COST_USD: {{ $c.runMaxCostUsd | quote }}
+  AL_APPROVAL_TTL_MINUTES: {{ $c.approvalTtlMinutes | quote }}
+  {{- range $k, $v := $c.extraEnv }}
+  {{ $k }}: {{ $v | quote }}
+  {{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fn }}-toolgate
+  labels:
+    {{- include "agentloom.labels" . | nindent 4 }}
+data:
+  TG_PORT: {{ .Values.components.toolgate.port | quote }}
+  TG_RATE_LIMIT_PER_MIN: {{ $c.toolgate.rateLimitPerMin | quote }}
+  TG_HTTP_ALLOWLIST: {{ $c.toolgate.httpAllowlist | quote }}
+  TG_MAX_ARGS_BYTES: {{ $c.toolgate.maxArgsBytes | quote }}
+  TG_TOOL_TIMEOUT_MS: {{ $c.toolgate.toolTimeoutMs | quote }}
+  TG_LOG_FORMAT: {{ $c.toolgate.logFormat | quote }}
+  {{- with $c.rustOtelEndpoint }}
+  TG_OTEL_EXPORTER_OTLP_ENDPOINT: {{ . | quote }}
+  {{- end }}
+  {{- range $k, $v := $c.toolgate.extraEnv }}
+  {{ $k }}: {{ $v | quote }}
+  {{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fn }}-ingress
+  labels:
+    {{- include "agentloom.labels" . | nindent 4 }}
+data:
+  ING_PORT: {{ .Values.components.ingress.port | quote }}
+  ING_API_URL: {{ printf "http://%s-api:%v" $fn .Values.components.api.port | quote }}
+  ING_RATE_LIMIT_PER_MIN: {{ $c.ingress.rateLimitPerMin | quote }}
+  ING_MAX_BODY_BYTES: {{ $c.ingress.maxBodyBytes | quote }}
+  ING_CORS_ORIGINS: {{ include "agentloom.corsOrigins" . | quote }}
+  ING_LOG_FORMAT: json
+  {{- with $c.rustOtelEndpoint }}
+  ING_OTEL_EXPORTER_OTLP_ENDPOINT: {{ . | quote }}
+  {{- end }}
+  {{- range $k, $v := $c.ingress.extraEnv }}
+  {{ $k }}: {{ $v | quote }}
+  {{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fn }}-web
+  labels:
+    {{- include "agentloom.labels" . | nindent 4 }}
+data:
+  # Read by web/docker/40-agentloom-config.sh at start -> /tmp/agentloom/config.js + CSP
+  AL_WEB_API_URL: {{ include "agentloom.webApiUrl" . | quote }}
+  AL_WEB_INGRESS_URL: {{ include "agentloom.webIngressUrl" . | quote }}
+  AL_WEB_MCP_URL: {{ include "agentloom.webMcpUrl" . | quote }}
+  AL_WEB_AUTH_MODE: {{ default $c.authMode $c.web.authMode | quote }}
+  AL_WEB_OIDC_ISSUER: {{ if eq (default $c.authMode $c.web.authMode) "oidc" }}{{ default (include "agentloom.oidcIssuer" .) $c.web.oidcIssuer | quote }}{{ else }}""{{ end }}
+  AL_WEB_OIDC_CLIENT_ID: {{ $c.web.oidcClientId | quote }}

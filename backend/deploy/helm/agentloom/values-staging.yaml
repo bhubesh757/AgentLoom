@@ -1,0 +1,72 @@
+# Staging (self-hosted k3s, namespace agentloom-staging). Argo CD auto-syncs this file.
+# deploy.yml bumps image.*.tag on every merge to main.
+global:
+  env: staging
+  # REQUIRED: replace with your real domain (placeholders are refused at install time).
+  # Hosts become app./api./mcp./auth.<domain>.
+  domain: staging.agentloom.example.com
+  # Same registry CI pushes to (GitHub variable REGISTRY). Self-hosted: harbor.<domain>/agentloom
+  # with imagePullSecrets: [{ name: harbor-pull }] (robot account synced by External Secrets).
+  imageRegistry: ghcr.io/bhubesh757/agentloom
+  imagePullSecrets: []
+
+image:
+  python:
+    tag: "0.1.0"   # x-release: python-tag
+  toolgate:
+    tag: "0.1.0"   # x-release: toolgate-tag
+  ingress:
+    tag: "0.1.0"   # x-release: ingress-tag
+  web:
+    tag: "0.1.0"   # x-release: web-tag
+
+config:
+  authMode: oidc
+  oidcAudience: "agentloom-api"
+  # "" = https://app.<domain>. Extra origin: the GitHub Pages demo of the front end.
+  corsOrigins: "https://app.staging.agentloom.example.com,https://bhubesh757.github.io"   # REQUIRED: match your domain
+  llm:
+    defaultProvider: openai_compatible      # in-cluster Ollama (CPU)
+    baseUrl: "http://ollama.llm.svc:11434/v1"
+    model: "qwen2.5:3b-instruct"
+  toolgate:
+    httpAllowlist: "api.github.com,httpbin.org"
+
+externalSecrets:
+  remoteKey: staging/agentloom/app
+
+components:
+  api:
+    hpa: { enabled: true, minReplicas: 2, maxReplicas: 4, cpu: 70 }
+  mcp:
+    hpa: { enabled: true, minReplicas: 1, maxReplicas: 2, cpu: 70 }
+    pdb: { enabled: false, minAvailable: 1 }
+  toolgate:
+    hpa: { enabled: true, minReplicas: 2, maxReplicas: 4, cpu: 60 }
+    pdb: { enabled: true, minAvailable: 1 }
+  ingress:
+    keda:
+      enabled: true
+      minReplicas: 1
+      maxReplicas: 4
+      pollingInterval: 15
+      cooldownPeriod: 300
+      cpu: "70"
+      prometheus:
+        serverAddress: http://kube-prometheus-stack-prometheus.monitoring.svc:9090
+        triggers:
+          - { name: rps, query: 'sum(rate(ing_requests_total{service="ingress",namespace="NAMESPACE"}[1m]))', threshold: "200" }
+    pdb: { enabled: false, minAvailable: 1 }
+  web:
+    hpa: { enabled: true, minReplicas: 1, maxReplicas: 2, cpu: 70 }
+    pdb: { enabled: false, minAvailable: 1 }
+
+worker:
+  lanes:
+    fast: { minReplicas: 1, maxReplicas: 4, pdb: { enabled: false, minAvailable: 1 } }
+    flow: { minReplicas: 1, maxReplicas: 6, pdb: { enabled: false, minAvailable: 1 } }
+    batch: { minReplicas: 0, maxReplicas: 2 }
+
+rollouts:
+  enabled: false
+

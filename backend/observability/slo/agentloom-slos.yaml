@@ -1,0 +1,109 @@
+# Sloth spec (https://sloth.dev). Generate Prometheus rules with:
+#   sloth generate -i observability/slo/agentloom-slos.yaml -o observability/prometheus/rules/slo-generated.yaml
+# Multi-window multi-burn-rate alerts (Google SRE workbook): page = 14.4x/1h+5m and 6x/6h+30m,
+# ticket = 3x/1d+2h and 1x/3d+6h. 30-day window.
+version: "prometheus/v1"
+service: "agentloom"
+labels:
+  owner: platform
+  team: agentloom
+slos:
+  # 1) API availability 99.9 % (non-5xx on /v1)
+  - name: "api-availability"
+    objective: 99.9
+    description: "Share of /v1 API requests that do not return 5xx."
+    sli:
+      events:
+        error_query: sum(rate(al_http_requests_total{service="api",route=~"/v1/.*",status=~"5.."}[{{.window}}]))
+        total_query: sum(rate(al_http_requests_total{service="api",route=~"/v1/.*"}[{{.window}}]))
+    alerting:
+      name: AgentLoomApiAvailabilityBurn
+      labels: { category: availability }
+      annotations:
+        summary: "API availability SLO (99.9 %) error budget is burning fast"
+        runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/api-availability-burn.md"
+      page_alert: { labels: { severity: critical } }
+      ticket_alert: { labels: { severity: warning } }
+
+  # 2) API latency: 95 % of non-SSE /v1 requests under 300 ms (needs a 0.3 s bucket)
+  - name: "api-latency"
+    objective: 95
+    description: "Share of /v1 requests (SSE excluded) served in under 300 ms."
+    sli:
+      events:
+        error_query: |
+          (
+            sum(rate(al_http_request_duration_seconds_count{service="api",route=~"/v1/.*",route!~".*/events"}[{{.window}}]))
+            -
+            sum(rate(al_http_request_duration_seconds_bucket{service="api",route=~"/v1/.*",route!~".*/events",le="0.3"}[{{.window}}]))
+          )
+        total_query: sum(rate(al_http_request_duration_seconds_count{service="api",route=~"/v1/.*",route!~".*/events"}[{{.window}}]))
+    alerting:
+      name: AgentLoomApiLatencyBurn
+      labels: { category: latency }
+      annotations:
+        summary: "API p95 latency SLO (300 ms) error budget is burning"
+        runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/api-latency-burn.md"
+      page_alert: { labels: { severity: critical } }
+      ticket_alert: { labels: { severity: warning } }
+
+  # 3) Run start latency: 95 % of runs go queued -> running in under 5 s
+  #    Needs histogram al_run_start_latency_seconds (proposed in DISCUSSION.md).
+  - name: "run-start-latency"
+    objective: 95
+    description: "Share of runs that start (queued -> running) within 5 s."
+    sli:
+      events:
+        error_query: |
+          (
+            sum(rate(al_run_start_latency_seconds_count[{{.window}}]))
+            -
+            sum(rate(al_run_start_latency_seconds_bucket{le="5"}[{{.window}}]))
+          )
+        total_query: sum(rate(al_run_start_latency_seconds_count[{{.window}}]))
+    alerting:
+      name: AgentLoomRunStartBurn
+      labels: { category: latency }
+      annotations:
+        summary: "Run start latency SLO (p95 < 5 s) error budget is burning"
+        runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/run-start-burn.md"
+      page_alert: { labels: { severity: critical } }
+      ticket_alert: { labels: { severity: warning } }
+
+  # 4) Toolgate native tools: 99 % under 50 ms (needs a `mode` label and a 0.05 s bucket)
+  - name: "toolgate-native-latency"
+    objective: 99
+    description: "Share of native tool executions served by toolgate in under 50 ms."
+    sli:
+      events:
+        error_query: |
+          (
+            sum(rate(tg_execute_duration_seconds_count{mode="native"}[{{.window}}]))
+            -
+            sum(rate(tg_execute_duration_seconds_bucket{mode="native",le="0.05"}[{{.window}}]))
+          )
+        total_query: sum(rate(tg_execute_duration_seconds_count{mode="native"}[{{.window}}]))
+    alerting:
+      name: AgentLoomToolgateLatencyBurn
+      labels: { category: latency }
+      annotations:
+        summary: "Toolgate native p99 < 50 ms SLO error budget is burning"
+        runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/toolgate-latency-burn.md"
+      page_alert: { labels: { severity: critical } }
+      ticket_alert: { labels: { severity: warning } }
+
+  # 5) Outbox lag < 10 s, measured as the share of 30 s samples where lag >= 10 s
+  - name: "outbox-lag"
+    objective: 99
+    description: "Share of time the outbox relay lag stays under 10 s."
+    sli:
+      raw:
+        error_ratio_query: avg_over_time((max(al_outbox_lag_seconds) >= bool 10)[{{.window}}:30s])
+    alerting:
+      name: AgentLoomOutboxLagBurn
+      labels: { category: freshness }
+      annotations:
+        summary: "Outbox lag SLO (< 10 s) error budget is burning"
+        runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/outbox-lag.md"
+      page_alert: { labels: { severity: critical } }
+      ticket_alert: { labels: { severity: warning } }

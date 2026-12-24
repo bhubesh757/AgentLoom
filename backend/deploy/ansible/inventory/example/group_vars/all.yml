@@ -1,0 +1,26 @@
+ansible_user: ops
+ansible_become: true
+
+# Pin k3s. Bump with upgrade-k3s.yml (one node at a time, drained).
+k3s_version: v1.35.3+k3s1
+# Join token: put the real value in inventory/<env>/group_vars/vault.yml encrypted with ansible-vault.
+k3s_token: "{{ vault_k3s_token | default('change-me-k3s-cluster-token') }}"
+
+admin_cidrs: ["203.0.113.0/24"]          # change-me: who may SSH / reach :6443
+cluster_cidr: 10.42.0.0/16
+service_cidr: 10.43.0.0/16
+node_network_cidr: 10.40.0.0/16
+
+# etcd snapshots to MinIO (bucket from stacks/objectstore). Keys from ansible-vault.
+k3s_etcd_s3_enabled: false
+k3s_etcd_s3_endpoint: s3.agentloom.example.internal
+k3s_etcd_s3_bucket: "agentloom-{{ agentloom_env }}-velero"
+k3s_etcd_s3_folder: etcd
+k3s_etcd_s3_access_key: "{{ vault_etcd_s3_access_key | default('change-me') }}"
+k3s_etcd_s3_secret_key: "{{ vault_etcd_s3_secret_key | default('change-me') }}"
+
+# Argo CD bootstrap: the root app-of-apps points here.
+argocd_chart_version: 10.20.13
+platform_repo_url: https://github.com/bhubesh757/AgentLoom.git
+platform_repo_revision: main
+platform_repo_path: deploy/platform

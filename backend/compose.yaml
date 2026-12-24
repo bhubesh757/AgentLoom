@@ -1,0 +1,440 @@
+# AgentLoom on one machine with Docker Compose. Every component is open source.
+#
+#   scripts/gen-secrets.sh          # once: .env with random secrets (git-ignored)
+#   make up                         # = scripts/up.sh: build + start, wait for health, print URLs
+#   make down                       # stop (data volumes are kept; `make clean` deletes them)
+#
+# Default services: postgres, valkey, migrate (one-shot), toolgate, api, worker, mcp, ingress, web.
+# Optional profiles (scripts/up.sh --with <name>, or docker compose --profile <name> up):
+#   keycloak       Keycloak 26 with the "agentloom" realm (OIDC sign-in)        http://localhost:8180
+#   observability  OTel Collector, Prometheus, Grafana, Loki, Tempo           http://localhost:3000
+#   ollama         Ollama (CPU) for AL_LLM_DEFAULT_PROVIDER=openai_compatible  http://localhost:11434
+#   full           all of the above + Langfuse (LLM traces) + GlitchTip (errors)
+# Browser URLs: web http://localhost:8088  API http://localhost:8080/docs  ingress http://localhost:8070
+# Ports bind to 127.0.0.1 only. deploy/vps/ puts Caddy (HTTPS) in front for a public server.
+name: agentloom
+
+x-python-env: &python-env
+  AL_ENV: ${AL_ENV:-local}
+  AL_DATABASE_URL: postgresql+asyncpg://agentloom_app:${AL_APP_DB_PASSWORD:?run scripts/gen-secrets.sh first}@postgres:5432/agentloom
+  AL_DATABASE_MIGRATION_URL: postgresql+asyncpg://agentloom:${POSTGRES_PASSWORD:?run scripts/gen-secrets.sh first}@postgres:5432/agentloom
+  AL_APP_DB_PASSWORD: ${AL_APP_DB_PASSWORD:?run scripts/gen-secrets.sh first}
+  AL_REDIS_URL: redis://:${VALKEY_PASSWORD:?run scripts/gen-secrets.sh first}@valkey:6379/0
+  AL_TOOLGATE_URL: http://toolgate:8090
+  AL_TOOLGATE_TOKEN: ${AL_TOOLGATE_TOKEN:?run scripts/gen-secrets.sh first}
+  AL_INTERNAL_TOKEN: ${AL_INTERNAL_TOKEN:?run scripts/gen-secrets.sh first}
+  AL_AUTH_MODE: ${AL_AUTH_MODE:-dev}
+  AL_JWT_SECRET: ${AL_JWT_SECRET:?run scripts/gen-secrets.sh first}
+  AL_OIDC_ISSUER: ${AL_OIDC_ISSUER:-http://localhost:8180/realms/agentloom}
+  AL_OIDC_AUDIENCE: ${AL_OIDC_AUDIENCE:-agentloom-api}
+  AL_OIDC_JWKS_URL: ${AL_OIDC_JWKS_URL:-http://keycloak:8080/realms/agentloom/protocol/openid-connect/certs}
+  AL_OIDC_TENANT_CLAIM: ${AL_OIDC_TENANT_CLAIM:-tenant_id}
+  AL_CORS_ORIGINS: ${AL_CORS_ORIGINS:-http://localhost:8088}
+  AL_LLM_DEFAULT_PROVIDER: ${AL_LLM_DEFAULT_PROVIDER:-mock}
+  AL_LLM_FALLBACK_PROVIDERS: ${AL_LLM_FALLBACK_PROVIDERS:-mock}
+  AL_LLM_BASE_URL: ${AL_LLM_BASE_URL:-http://ollama:11434/v1}
+  AL_LLM_MODEL: ${AL_LLM_MODEL:-qwen2.5:3b-instruct}
+  AL_LLM_API_KEY: ${AL_LLM_API_KEY:-}
+  AL_OPENAI_API_KEY: ${AL_OPENAI_API_KEY:-}
+  AL_ANTHROPIC_API_KEY: ${AL_ANTHROPIC_API_KEY:-}
+  AL_OTEL_EXPORTER_OTLP_ENDPOINT: ${AL_OTEL_EXPORTER_OTLP_ENDPOINT:-}   # http://otel-collector:4318 (OTLP/HTTP)
+  AL_SENTRY_DSN: ${AL_SENTRY_DSN:-}            # GlitchTip DSN (profile full)
+  AL_LANGFUSE_HOST: ${AL_LANGFUSE_HOST:-}      # http://langfuse-web:3000 (profile full)
+  AL_LANGFUSE_PUBLIC_KEY: ${AL_LANGFUSE_PUBLIC_KEY:-}
+  AL_LANGFUSE_SECRET_KEY: ${AL_LANGFUSE_SECRET_KEY:-}
+  AL_RUN_MAX_STEPS: ${AL_RUN_MAX_STEPS:-200}
+  AL_RUN_MAX_COST_USD: ${AL_RUN_MAX_COST_USD:-0.5}
+  AL_APPROVAL_TTL_MINUTES: ${AL_APPROVAL_TTL_MINUTES:-15}
+
+x-python-build: &python-build
+  context: .
+  dockerfile: deploy/docker/Dockerfile.python
+  args:
+    VERSION: local
+
+x-hardening: &hardening
+  read_only: true
+  tmpfs: ["/tmp"]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  # ---------------- data ----------------
+  postgres:
+    image: pgvector/pgvector:0.8.1-pg16   # Postgres 16 + pgvector (same major as CloudNativePG on k8s)
+    environment:
+      POSTGRES_DB: agentloom
+      POSTGRES_USER: agentloom            # owner role: runs the migrations
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/gen-secrets.sh first}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/docker/postgres-init:/docker-entrypoint-initdb.d:ro
+    ports: ["127.0.0.1:5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U agentloom -d agentloom"]   # TCP: the first-start init server is socket-only
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  valkey:
+    image: valkey/valkey:9.0-alpine
+    command: ["valkey-server", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory-policy", "noeviction", "--requirepass", "${VALKEY_PASSWORD:?run scripts/gen-secrets.sh first}"]
+    environment:
+      REDISCLI_AUTH: ${VALKEY_PASSWORD:?run scripts/gen-secrets.sh first}
+    volumes: ["valkeydata:/data"]
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # ---------------- app ----------------
+  migrate:
+    build: *python-build
+    image: agentloom/python:local
+    command: ["alembic", "upgrade", "head"]   # also sets agentloom_app LOGIN PASSWORD = AL_APP_DB_PASSWORD
+    environment: *python-env
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+    healthcheck: { disable: true }
+
+  toolgate:
+    build:
+      context: ./services/toolgate
+      args:
+        FEATURES: otel   # tracing-opentelemetry (OTLP/gRPC :4317), off while the endpoint is empty
+    image: agentloom/toolgate:local
+    <<: *hardening
+    environment:
+      TG_PORT: "8090"
+      TG_SERVICE_TOKEN: ${AL_TOOLGATE_TOKEN:?run scripts/gen-secrets.sh first}
+      TG_RATE_LIMIT_PER_MIN: ${TG_RATE_LIMIT_PER_MIN:-600}
+      TG_HTTP_ALLOWLIST: ${TG_HTTP_ALLOWLIST:-}
+      TG_MAX_ARGS_BYTES: ${TG_MAX_ARGS_BYTES:-65536}
+      TG_TOOL_TIMEOUT_MS: ${TG_TOOL_TIMEOUT_MS:-10000}
+      TG_LOG_FORMAT: json
+      TG_OTEL_EXPORTER_OTLP_ENDPOINT: ${TG_OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    # Distroless image: no shell/curl, so no in-container healthcheck; api /readyz covers toolgate.
+    expose: ["8090"]
+
+  api:
+    build: *python-build
+    image: agentloom/python:local
+    <<: *hardening
+    environment:
+      <<: *python-env
+      AL_SERVICE_NAME: agentloom-api
+    ports: ["127.0.0.1:${API_PORT:-8080}:8080"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      valkey: { condition: service_healthy }
+      toolgate: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=2).status==200 else 1)"]
+      interval: 10s
+      timeout: 3s
+      start_period: 20s
+      retries: 5
+
+  worker:
+    image: agentloom/python:local
+    pull_policy: never          # built by the api/migrate services
+    <<: *hardening
+    command: ["python", "-m", "agentloom.worker"]
+    stop_grace_period: 120s     # finish the step, checkpoint, release the claim
+    environment:
+      <<: *python-env
+      AL_SERVICE_NAME: agentloom-worker
+      AL_WORKER_LANE: all       # one worker reads al:runs, where the relay writes when lane routing is off
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      valkey: { condition: service_healthy }
+      api: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:9100/metrics',timeout=2).status==200 else 1)"]
+      interval: 15s
+      timeout: 3s
+      start_period: 20s
+      retries: 5
+
+  mcp:
+    image: agentloom/python:local
+    pull_policy: never
+    <<: *hardening
+    command: ["uvicorn", "agentloom.mcp_server.main:app", "--host", "0.0.0.0", "--port", "8081", "--no-server-header"]
+    environment:
+      <<: *python-env
+      AL_SERVICE_NAME: agentloom-mcp
+    ports: ["127.0.0.1:${MCP_PORT:-8081}:8081"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      api: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8081/healthz',timeout=2).status==200 else 1)"]
+      interval: 10s
+      timeout: 3s
+      start_period: 20s
+      retries: 5
+
+  # Rust ingress: webhooks (HMAC, dedupe, per-tenant bucket) + SSE fan-out (contract v2 D).
+  ingress:
+    build:
+      context: ./services/ingress
+      args:
+        FEATURES: otel
+    image: agentloom/ingress:local
+    <<: *hardening
+    environment:
+      ING_PORT: "8070"
+      ING_API_URL: http://api:8080
+      ING_SERVICE_TOKEN: ${AL_INTERNAL_TOKEN:?run scripts/gen-secrets.sh first}
+      ING_REDIS_URL: redis://:${VALKEY_PASSWORD:?run scripts/gen-secrets.sh first}@valkey:6379/0
+      ING_RATE_LIMIT_PER_MIN: ${ING_RATE_LIMIT_PER_MIN:-120}
+      ING_MAX_BODY_BYTES: ${ING_MAX_BODY_BYTES:-262144}
+      ING_CORS_ORIGINS: ${AL_CORS_ORIGINS:-http://localhost:8088}
+      ING_LOG_FORMAT: json
+      ING_OTEL_EXPORTER_OTLP_ENDPOINT: ${ING_OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    ports: ["127.0.0.1:${INGRESS_PORT:-8070}:8070"]
+    depends_on:
+      valkey: { condition: service_healthy }
+      api: { condition: service_healthy }
+
+  # Static SPA on unprivileged nginx. Runtime config -> /config.js (web/docker/40-agentloom-config.sh),
+  # so the same image works locally, on a VPS and on Kubernetes.
+  web:
+    build:
+      context: ..   # monorepo: the web app is the repo root
+    image: agentloom/web:local
+    <<: *hardening
+    tmpfs: ["/tmp", "/var/cache/nginx"]
+    environment:
+      AL_WEB_API_URL: ${AL_WEB_API_URL:-http://localhost:8080}
+      AL_WEB_INGRESS_URL: ${AL_WEB_INGRESS_URL:-http://localhost:8070}
+      AL_WEB_MCP_URL: ${AL_WEB_MCP_URL:-http://localhost:8081/mcp}
+      AL_WEB_AUTH_MODE: ${AL_AUTH_MODE:-dev}
+      AL_WEB_OIDC_ISSUER: ${AL_WEB_OIDC_ISSUER:-http://localhost:8180/realms/agentloom}
+      AL_WEB_OIDC_CLIENT_ID: agentloom-web
+    ports: ["127.0.0.1:${WEB_PORT:-8088}:8088"]
+    depends_on:
+      api: { condition: service_started }
+
+  # ---------------- identity (profile keycloak) ----------------
+  # Realm "agentloom" imported on first start: public client agentloom-web (PKCE), roles
+  # owner/admin/builder/approver/viewer, tenant_id claim, demo user "demo" (must change password at first login).
+  keycloak:
+    profiles: [keycloak, full]
+    image: quay.io/keycloak/keycloak:26.4
+    command: ["start-dev", "--import-realm", "--http-port=8080", "--health-enabled=true", "--metrics-enabled=true"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_ADMIN_USER:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:?run scripts/gen-secrets.sh first}
+      KC_HOSTNAME: http://localhost:8180
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"   # api/ingress reach it as http://keycloak:8080
+    volumes:
+      - ./deploy/keycloak/realm-agentloom.json:/opt/keycloak/data/import/agentloom-realm.json:ro
+    ports: ["127.0.0.1:8180:8080"]
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 20
+    restart: unless-stopped
+
+  # ---------------- LLM (profile ollama) ----------------
+  ollama:
+    profiles: [ollama, llm, full]
+    image: ollama/ollama:0.13.5
+    volumes: ["ollamadata:/root/.ollama"]
+    ports: ["127.0.0.1:11434:11434"]
+    # After start: docker compose exec ollama ollama pull qwen2.5:3b-instruct
+    # then set AL_LLM_DEFAULT_PROVIDER=openai_compatible in .env and `make up` again.
+    restart: unless-stopped
+
+  # ---------------- observability (profile observability) ----------------
+  otel-collector:
+    profiles: [observability, full]
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    user: "0"     # reads /var/lib/docker/containers (read-only) for container logs -> Loki
+    volumes:
+      - ./observability/otel-collector/config.local.yaml:/etc/otelcol/config.yaml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+    ports: ["127.0.0.1:4317:4317", "127.0.0.1:4318:4318"]
+    depends_on: [tempo, loki]
+    restart: unless-stopped
+
+  tempo:
+    profiles: [observability, full]
+    image: grafana/tempo:2.9.0
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./observability/tempo/tempo-local.yaml:/etc/tempo.yaml:ro
+      - tempodata:/var/tempo
+    restart: unless-stopped
+
+  loki:
+    profiles: [observability, full]
+    image: grafana/loki:3.6.0
+    command: ["-config.file=/etc/loki/local.yaml"]
+    volumes:
+      - ./observability/loki/loki-local.yaml:/etc/loki/local.yaml:ro
+      - lokidata:/loki
+    ports: ["127.0.0.1:3100:3100"]
+    restart: unless-stopped
+
+  prometheus:
+    profiles: [observability, full]
+    image: prom/prometheus:v3.7.3
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle
+      - --web.enable-remote-write-receiver   # Tempo metrics-generator
+      - --enable-feature=exemplar-storage
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/prometheus/rules:/etc/prometheus/rules:ro
+      - promdata:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  grafana:
+    profiles: [observability, full]
+    image: grafana/grafana:12.3.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GF_SECURITY_ADMIN_PASSWORD:?run scripts/gen-secrets.sh first}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./deploy/docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on:
+      prometheus: { condition: service_healthy }
+    restart: unless-stopped
+
+  # ---------------- profile "full": Langfuse (LLM traces) + GlitchTip (errors) ----------------
+  minio:
+    profiles: [full]
+    # MinIO stopped publishing community images in 2025; this is a pinned older public tag.
+    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-agentloom}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?run scripts/gen-secrets.sh first}
+    volumes: ["miniodata:/data"]
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
+    restart: unless-stopped
+
+  minio-init:
+    profiles: [full]
+    image: minio/mc:RELEASE.2025-08-13T08-35-41Z
+    entrypoint: ["/bin/sh", "-c", "mc alias set local http://minio:9000 \"$$MINIO_ROOT_USER\" \"$$MINIO_ROOT_PASSWORD\" && mc mb --ignore-existing local/langfuse"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-agentloom}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?run scripts/gen-secrets.sh first}
+    depends_on: [minio]
+    restart: "no"
+
+  clickhouse:
+    profiles: [full]
+    image: clickhouse/clickhouse-server:25.8
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?run scripts/gen-secrets.sh first}
+    volumes: ["clickhousedata:/var/lib/clickhouse"]
+    ulimits: { nofile: { soft: 262144, hard: 262144 } }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping | grep -q Ok"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  langfuse-worker: &langfuse
+    profiles: [full]
+    image: langfuse/langfuse-worker:${LANGFUSE_VERSION:-4.98.0}
+    environment: &langfuse-env
+      DATABASE_URL: postgresql://agentloom:${POSTGRES_PASSWORD}@postgres:5432/langfuse
+      SALT: ${LANGFUSE_SALT:?run scripts/gen-secrets.sh first}
+      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:?run scripts/gen-secrets.sh first}   # 64 hex chars
+      TELEMETRY_ENABLED: "false"
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      CLICKHOUSE_CLUSTER_ENABLED: "false"
+      REDIS_CONNECTION_STRING: redis://:${VALKEY_PASSWORD}@valkey:6379/1
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: us-east-1
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://minio:9000
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-agentloom}
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+    depends_on:
+      postgres: { condition: service_healthy }
+      clickhouse: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+      minio-init: { condition: service_completed_successfully }
+    restart: unless-stopped
+
+  langfuse-web:
+    <<: *langfuse
+    image: langfuse/langfuse:${LANGFUSE_VERSION:-4.98.0}
+    environment:
+      <<: *langfuse-env
+      NEXTAUTH_URL: http://localhost:3001
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:?run scripts/gen-secrets.sh first}
+    ports: ["127.0.0.1:3001:3000"]
+
+  glitchtip:
+    profiles: [full]
+    image: glitchtip/glitchtip:v5.1
+    environment: &glitchtip-env
+      DATABASE_URL: postgresql://agentloom:${POSTGRES_PASSWORD}@postgres:5432/glitchtip
+      REDIS_URL: redis://:${VALKEY_PASSWORD}@valkey:6379/2
+      SECRET_KEY: ${GLITCHTIP_SECRET_KEY:?run scripts/gen-secrets.sh first}
+      GLITCHTIP_DOMAIN: http://localhost:8000
+      PORT: "8000"
+      GLITCHTIP_MAX_EVENT_LIFE_DAYS: "14"
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+    restart: unless-stopped
+
+  glitchtip-worker:
+    profiles: [full]
+    image: glitchtip/glitchtip:v5.1
+    command: ./bin/run-celery-with-beat.sh
+    environment: *glitchtip-env
+    depends_on: [glitchtip]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  valkeydata:
+  ollamadata:
+  tempodata:
+  lokidata:
+  promdata:
+  grafanadata:
+  miniodata:
+  clickhousedata:

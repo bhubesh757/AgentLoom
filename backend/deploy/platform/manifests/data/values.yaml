@@ -1,0 +1,68 @@
+env: prod
+offsiteS3: https://minio-offsite.example.internal
+secretStore: openbao
+# Postgres 16 "standard" image includes pgvector. Mirror into Harbor and pin by digest in prod.
+postgresImage: ghcr.io/cloudnative-pg/postgresql:16.10-standard-bookworm   # pin-check
+storageClass: longhorn-db
+
+agentloom:
+  instances: 3
+  storage: 50Gi
+  walStorage: 20Gi
+  resources: { requests: { cpu: "1", memory: 4Gi }, limits: { memory: 4Gi } }
+  parameters:
+    max_connections: "300"
+    shared_buffers: 1GB
+    effective_cache_size: 3GB
+    work_mem: 16MB
+    maintenance_work_mem: 256MB
+    wal_compression: zstd
+    max_slot_wal_keep_size: 10GB
+    log_min_duration_statement: 500ms
+    log_lock_waits: "on"
+    idle_in_transaction_session_timeout: 60s
+    pg_stat_statements.max: "10000"
+    pg_stat_statements.track: all
+  # Synchronous commit to one replica: a primary loss never loses an acknowledged run.
+  synchronous: { method: any, number: 1, dataDurability: required }
+  pooler:
+    instances: 2
+    poolMode: transaction
+    parameters:
+      max_client_conn: "2000"
+      default_pool_size: "40"
+      max_prepared_statements: "200"   # asyncpg/psycopg prepared statements work in transaction mode
+  backup:
+    schedule: "0 30 20 * * *"   # daily 02:00 IST (6-field cron, UTC)
+    retention: 30d
+
+# Small single-purpose clusters for platform apps (2 instances, async).
+appClusters:
+  langfuse-pg: { namespace: observability, database: langfuse, owner: langfuse, instances: 2, storage: 20Gi }
+  glitchtip-pg: { namespace: observability, database: glitchtip, owner: glitchtip, instances: 2, storage: 20Gi }
+  harbor-pg: { namespace: harbor, database: registry, owner: harbor, instances: 2, storage: 10Gi }
+  keycloak-pg: { namespace: keycloak, database: keycloak, owner: keycloak, instances: 2, storage: 10Gi }
+
+# Every Kubernetes Secret the platform needs, synced from OpenBao kv/<env>/<path>.
+# Format: name -> { namespace, path, keys: { secretKey: property } }
+externalSecrets:
+  agentloom-pg-owner: { namespace: agentloom-data, path: platform/agentloom-pg-owner, type: kubernetes.io/basic-auth, keys: { username: username, password: password } }
+  pg-backups-s3: { namespace: agentloom-data, path: platform/s3/pg-backups, keys: { access-key: access_key, secret-key: secret_key } }
+  valkey-auth: { namespace: agentloom-data, path: platform/valkey, keys: { default: password, sentinel: sentinel_password } }
+  langfuse-pg-backups-s3: { namespace: observability, path: platform/s3/pg-backups, keys: { access-key: access_key, secret-key: secret_key } }
+  glitchtip-pg-backups-s3: { namespace: observability, path: platform/s3/pg-backups, keys: { access-key: access_key, secret-key: secret_key } }
+  keycloak-pg-backups-s3: { namespace: keycloak, path: platform/s3/pg-backups, keys: { access-key: access_key, secret-key: secret_key } }
+  harbor-pg-backups-s3: { namespace: harbor, path: platform/s3/pg-backups, keys: { access-key: access_key, secret-key: secret_key } }
+  minio-root: { namespace: minio, path: platform/minio-root, keys: { rootUser: user, rootPassword: password } }
+  harbor-admin: { namespace: harbor, path: platform/harbor, keys: { HARBOR_ADMIN_PASSWORD: admin_password } }
+  harbor-s3: { namespace: harbor, path: platform/s3/harbor, keys: { REGISTRY_STORAGE_S3_ACCESSKEY: access_key, REGISTRY_STORAGE_S3_SECRETKEY: secret_key } }
+  harbor-valkey: { namespace: harbor, path: platform/valkey, keys: { REDIS_PASSWORD: password } }
+  velero-s3: { namespace: velero, path: platform/s3/velero, keys: { cloud: velero_credentials_file } }
+  loki-s3: { namespace: monitoring, path: platform/s3/loki, keys: { AWS_ACCESS_KEY_ID: access_key, AWS_SECRET_ACCESS_KEY: secret_key } }
+  tempo-s3: { namespace: monitoring, path: platform/s3/tempo, keys: { AWS_ACCESS_KEY_ID: access_key, AWS_SECRET_ACCESS_KEY: secret_key } }
+  langfuse-secrets: { namespace: observability, path: platform/langfuse, keys: { salt: salt, encryption-key: encryption_key, nextauth-secret: nextauth_secret } }
+  langfuse-s3: { namespace: observability, path: platform/s3/langfuse, keys: { access-key: access_key, secret-key: secret_key } }
+  langfuse-clickhouse: { namespace: observability, path: platform/langfuse, keys: { password: clickhouse_password } }
+  glitchtip-secrets: { namespace: observability, path: platform/glitchtip, keys: { SECRET_KEY: secret_key, DATABASE_URL: database_url, REDIS_URL: redis_url } }
+  keycloak-admin: { namespace: keycloak, path: platform/keycloak-admin, keys: { username: username, password: password } }
+  pdns-tsig: { namespace: cert-manager, path: platform/pdns-tsig, keys: { secret: secret } }

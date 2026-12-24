@@ -1,0 +1,14 @@
+domain: agentloom.example.com
+acmeEmail: ops@agentloom.example.com   # change-me
+clusterIssuer: letsencrypt-prod
+dns01:
+  enabled: true
+  nameserver: pdns.example.internal:53   # change-me
+metallb:
+  enabled: true
+  addresses: ["10.40.1.240-10.40.1.250"]
+envoyReplicas: 3
+waf:
+  enabled: true
+  engine: "On"          # DetectionOnly on staging first
+  image: harbor.example.internal/mirror/coraza-proxy-wasm:0.6.0

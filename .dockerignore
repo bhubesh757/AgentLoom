@@ -1,0 +1,9 @@
+node_modules
+dist
+test-results
+playwright-report
+.vite
+*.log
+.git
+.github
+tests/e2e-backend/.state

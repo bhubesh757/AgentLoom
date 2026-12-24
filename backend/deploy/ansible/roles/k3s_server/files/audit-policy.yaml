@@ -1,0 +1,15 @@
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: [RequestReceived]
+rules:
+  - level: None
+    users: ["system:kube-proxy"]
+    verbs: ["watch"]
+  - level: None
+    resources: [{ group: "", resources: ["events"] }]
+  - level: Metadata
+    resources: [{ group: "", resources: ["secrets", "configmaps"] }, { group: "authentication.k8s.io", resources: ["tokenreviews"] }]
+  - level: RequestResponse
+    verbs: ["create", "update", "patch", "delete"]
+    resources: [{ group: "rbac.authorization.k8s.io" }, { group: "kyverno.io" }]
+  - level: Metadata

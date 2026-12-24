@@ -1,0 +1,49 @@
+- name: Install base packages
+  ansible.builtin.apt:
+    name: "{{ common_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Set timezone (logs and etcd snapshots in UTC)
+  ansible.builtin.file:
+    src: "/usr/share/zoneinfo/{{ common_timezone }}"
+    dest: /etc/localtime
+    state: link
+    force: true
+
+- name: Enable chrony, iscsid
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop: [chrony, iscsid]
+
+- name: Kernel modules for k3s networking and Longhorn
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/k3s.conf
+    content: |
+      br_netfilter
+      overlay
+      iscsi_tcp
+      dm_crypt
+    mode: "0644"
+  notify: Load modules
+
+- name: Disable swap now
+  ansible.builtin.command: swapoff -a
+  changed_when: false
+
+- name: Disable swap in fstab
+  ansible.builtin.replace:
+    path: /etc/fstab
+    regexp: '^([^#].*\sswap\s.*)$'
+    replace: '# \1'
+
+- name: Security updates only, automatic, no automatic reboot (reboots go through upgrade-k3s.yml)
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/52agentloom-unattended
+    content: |
+      Unattended-Upgrade::Origins-Pattern { "origin=Debian,codename=${distro_codename}-security,label=Debian-Security"; };
+      Unattended-Upgrade::Automatic-Reboot "false";
+    mode: "0644"

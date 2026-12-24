@@ -1,0 +1,14 @@
+- name: Download checksums for {{ k3s_version }}
+  ansible.builtin.uri:
+    url: "{{ k3s_release_url }}/sha256sum-{{ k3s_arch }}.txt"
+    return_content: true
+  register: k3s_sums
+  check_mode: false
+
+- name: Download k3s binary (verified)
+  ansible.builtin.get_url:
+    url: "{{ k3s_release_url }}/k3s{{ '' if k3s_arch == 'amd64' else '-' + k3s_arch }}"
+    dest: /usr/local/bin/k3s
+    mode: "0755"
+    checksum: "sha256:{{ (k3s_sums.content | regex_search('([0-9a-f]{64})\\s+k3s' + ('' if k3s_arch == 'amd64' else '-' + k3s_arch) + '\\n', '\\1'))[0] }}"
+  notify: k3s binary changed

@@ -1,0 +1,83 @@
+{{- /* One ScaledObject per component with keda.enabled: worker lanes (Valkey stream lag) and the
+      Rust ingress (Prometheus request rate / open SSE streams). KEDA owns the HPA; CPU is a floor. */}}
+{{- if include "agentloom.kedaOn" . }}
+{{- $comps := include "agentloom.components" . | fromYaml }}
+{{- $needAuth := false }}
+{{- range $name, $c := $comps }}{{ if and $c.keda $c.keda.enabled $c.keda.stream }}{{ $needAuth = true }}{{ end }}{{ end }}
+{{- if $needAuth }}
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: {{ include "agentloom.fullname" . }}-valkey
+  labels:
+    {{- include "agentloom.labels" . | nindent 4 }}
+spec:
+  secretTargetRef:
+    - parameter: address
+      name: {{ include "agentloom.envSecretName" . }}
+      key: {{ .Values.worker.keda.addressSecretKey }}
+    - parameter: password
+      name: {{ include "agentloom.envSecretName" . }}
+      key: {{ .Values.worker.keda.passwordSecretKey }}
+{{- end }}
+{{- range $name, $c := $comps }}
+{{- if and $c.keda $c.keda.enabled }}
+{{- $ctx := dict "root" $ "name" $name "c" $c }}
+{{- $k := $c.keda }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ include "agentloom.componentName" $ctx }}
+  labels:
+    {{- include "agentloom.componentLabels" $ctx | nindent 4 }}
+spec:
+  scaleTargetRef:
+    name: {{ include "agentloom.componentName" $ctx }}
+  minReplicaCount: {{ $k.minReplicas }}
+  maxReplicaCount: {{ $k.maxReplicas }}
+  pollingInterval: {{ $k.pollingInterval }}
+  cooldownPeriod: {{ $k.cooldownPeriod }}
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies: [{ type: Percent, value: 100, periodSeconds: 30 }]
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          policies: [{ type: Percent, value: 25, periodSeconds: 60 }]
+  triggers:
+    {{- with $k.stream }}
+    - type: redis-streams
+      name: lag
+      metadata:
+        stream: {{ .name | quote }}
+        consumerGroup: {{ .consumerGroup | quote }}
+        lagCount: {{ .lagCount | quote }}
+        enableTLS: {{ .enableTLS | quote }}
+      authenticationRef:
+        name: {{ include "agentloom.fullname" $ }}-valkey
+    {{- end }}
+    {{- with $k.prometheus }}
+    {{- $addr := .serverAddress }}
+    {{- range .triggers }}
+    - type: prometheus
+      name: {{ .name }}
+      metadata:
+        serverAddress: {{ $addr }}
+        query: {{ .query | replace "NAMESPACE" $.Release.Namespace | quote }}
+        threshold: {{ .threshold | quote }}
+        ignoreNullValues: "true"
+    {{- end }}
+    {{- end }}
+    {{- if and $k.cpu (gt (int $k.minReplicas) 0) }}
+    # CPU floor (KEDA cannot use CPU when scaling from zero)
+    - type: cpu
+      metricType: Utilization
+      metadata:
+        value: {{ $k.cpu | quote }}
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

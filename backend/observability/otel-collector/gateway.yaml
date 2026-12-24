@@ -1,0 +1,48 @@
+# k3s: OTel Collector GATEWAY (Deployment x2, headless Service "otel-gateway"). Receives whole traces from
+# the agents, derives RED metrics from ALL spans (spanmetrics, before sampling), then tail-samples:
+# keep every error, every slow trace (>1 s), every human-approval span and 10 % of the rest -> Tempo.
+# Synced into deploy/platform/values.yaml (apps.otel-gateway).
+receivers:
+  otlp:
+    protocols:
+      grpc: { endpoint: "${env:MY_POD_IP}:4317" }
+processors:
+  memory_limiter: { check_interval: 1s, limit_percentage: 80, spike_limit_percentage: 25 }
+  tail_sampling:
+    decision_wait: 10s
+    num_traces: 50000
+    policies:
+      - { name: errors, type: status_code, status_code: { status_codes: [ERROR] } }
+      - { name: slow, type: latency, latency: { threshold_ms: 1000 } }
+      - { name: approvals, type: string_attribute, string_attribute: { key: al.node_type, values: [humanApproval] } }
+      - { name: baseline, type: probabilistic, probabilistic: { sampling_percentage: 10 } }
+  batch: { timeout: 5s, send_batch_size: 1024 }
+connectors:
+  forward/sampling: {}
+  spanmetrics:
+    histogram: { explicit: { buckets: [5ms, 25ms, 50ms, 100ms, 300ms, 1s, 5s, 30s] } }
+    dimensions: [{ name: al.node_type }, { name: http.route }]
+    exemplars: { enabled: true }
+exporters:
+  otlp/tempo:
+    endpoint: tempo.monitoring.svc:4317
+    tls: { insecure: true }
+  prometheusremotewrite:
+    endpoint: http://kube-prometheus-stack-prometheus.monitoring.svc:9090/api/v1/write
+extensions:
+  health_check: { endpoint: "${env:MY_POD_IP}:13133" }
+service:
+  extensions: [health_check]
+  pipelines:
+    traces/in:
+      receivers: [otlp]
+      processors: [memory_limiter]
+      exporters: [spanmetrics, forward/sampling]
+    traces/sampled:
+      receivers: [forward/sampling]
+      processors: [tail_sampling, batch]
+      exporters: [otlp/tempo]
+    metrics/spanmetrics:
+      receivers: [spanmetrics]
+      processors: [memory_limiter, batch]
+      exporters: [prometheusremotewrite]

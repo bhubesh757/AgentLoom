@@ -1,0 +1,68 @@
+# Home server "nova" (2 cores, 4 GB RAM, Ollama already installed on the host). Layered on compose.yaml:
+#   docker compose -f compose.yaml -f deploy/nova/compose.nova.yaml up -d
+# Everything stays on nova's 127.0.0.1; reach it through an SSH tunnel (deploy/nova/README.md).
+#
+# Ollama listens on the host's 127.0.0.1 only, which containers cannot reach. ollama-host and
+# ollama-gateway pass it through a Unix socket, so it never has to be opened to the network.
+
+x-llm-env: &llm-env
+  AL_LLM_DEFAULT_PROVIDER: openai_compatible
+  AL_LLM_FALLBACK_PROVIDERS: ""        # a failing model must fail the run, not return a mock answer
+  AL_LLM_BASE_URL: http://ollama.internal:11434/v1
+  AL_LLM_MODEL: ${NOVA_LLM_MODEL:-llama3.2:1b}
+  AL_LLM_TIMEOUT_S: "300"              # CPU only: about 6 tokens per second
+  AL_MCP_ALLOWLIST: ollama-mcp
+  AL_MCP_INSECURE_HOSTS: ollama-mcp    # plain HTTP is fine here: the traffic never leaves this machine
+  AL_MCP_TIMEOUT_S: "300"
+  AL_MCP_TOKEN_OLLAMA: ${OLLAMA_MCP_TOKEN:?add OLLAMA_MCP_TOKEN to .env}
+  AL_WORKER_CONCURRENCY: "2"
+  AL_RUN_MAX_WALL_S: "1800"
+  AL_APPROVAL_TTL_MINUTES: "60"
+
+x-socat: &socat
+  image: alpine/socat:1.8.0.3
+  volumes: ["ollamasock:/sock"]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  restart: unless-stopped
+
+services:
+  postgres:
+    ports: !reset []     # nova already runs another Postgres on 5432
+  valkey:
+    ports: !reset []
+  api:
+    environment: *llm-env
+  worker:
+    environment: *llm-env
+
+  ollama-host:
+    <<: *socat
+    network_mode: host
+    command: ["UNIX-LISTEN:/sock/ollama.sock,fork,mode=600,unlink-early", "TCP:127.0.0.1:11434"]
+  ollama-gateway:
+    <<: *socat
+    depends_on: [ollama-host]
+    command: ["TCP-LISTEN:11434,fork,reuseaddr", "UNIX-CONNECT:/sock/ollama.sock"]
+    networks:
+      default:
+        aliases: [ollama.internal]   # Ollama only answers local-looking host names
+
+  ollama-mcp:
+    image: agentloom/python:local
+    pull_policy: never
+    command: ["uvicorn", "agentloom.mcp_server.ollama:app", "--host", "0.0.0.0", "--port", "8082", "--no-server-header"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    restart: unless-stopped
+    depends_on: [ollama-gateway]
+    environment:
+      OLLAMA_URL: http://ollama.internal:11434
+      OLLAMA_MODEL: ${NOVA_LLM_MODEL:-llama3.2:1b}
+      OLLAMA_MCP_TOKEN: ${OLLAMA_MCP_TOKEN:?add OLLAMA_MCP_TOKEN to .env}
+      AL_HEALTH_PORT: "8082"
+
+volumes:
+  ollamasock:

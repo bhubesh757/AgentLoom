@@ -1,0 +1,18 @@
+# Offline policy tests: kyverno test deploy/platform/manifests/kyverno/tests
+# (verify-images needs registry access, so it is checked in staging, not here)
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: agentloom-workload-rules
+policies: [../pod-security.yaml]
+resources: [resources.yaml]
+variables: values.yaml
+results:
+  - { policy: agentloom-workload-rules, rule: images-from-harbor, resources: [good, good-ghcr], kind: Pod, result: pass }
+  - { policy: agentloom-workload-rules, rule: images-from-harbor, resources: [from-dockerhub], kind: Pod, result: fail }
+  - { policy: agentloom-workload-rules, rule: no-latest-tag, resources: [good], kind: Pod, result: pass }
+  - { policy: agentloom-workload-rules, rule: no-latest-tag, resources: [latest-tag, no-tag], kind: Pod, result: fail }
+  - { policy: agentloom-workload-rules, rule: run-as-non-root, resources: [good], kind: Pod, result: pass }
+  - { policy: agentloom-workload-rules, rule: run-as-non-root, resources: [root], kind: Pod, result: fail }
+  - { policy: agentloom-workload-rules, rule: resources-required, resources: [good], kind: Pod, result: pass }
+  - { policy: agentloom-workload-rules, rule: resources-required, resources: [no-limits], kind: Pod, result: fail }

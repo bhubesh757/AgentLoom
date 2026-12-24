@@ -1,0 +1,23 @@
+# Plain Application equivalent of the ApplicationSet's staging entry (use one or the other).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: agentloom-staging
+  namespace: argocd
+  finalizers: [resources-finalizer.argocd.argoproj.io]
+spec:
+  project: agentloom
+  source:
+    repoURL: https://github.com/bhubesh757/AgentLoom.git
+    targetRevision: main
+    path: backend/deploy/helm/agentloom
+    helm:
+      releaseName: agentloom
+      valueFiles: [values.yaml, values-staging.yaml]
+  destination: { server: https://kubernetes.default.svc, namespace: agentloom-staging }
+  ignoreDifferences:
+    - { group: apps, kind: Deployment, jsonPointers: [/spec/replicas] }
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    syncOptions: [ServerSideApply=true, PruneLast=true, RespectIgnoreDifferences=true]
+    retry: { limit: 3, backoff: { duration: 30s, factor: 2, maxDuration: 5m } }

@@ -1,0 +1,5 @@
+apiVersion: v2
+name: agentloom-edge
+description: Gateway "public" (Envoy Gateway), Let's Encrypt issuer + certificate and the Keycloak route for AgentLoom on any Kubernetes
+type: application
+version: 0.1.0

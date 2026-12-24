@@ -1,0 +1,21 @@
+# systemd unit: starts AgentLoom (compose + Caddy) at boot. Installed by deploy/vps/install.sh to
+# /etc/systemd/system/agentloom.service. The repo lives in /opt/agentloom (AGENTLOOM_DIR).
+[Unit]
+Description=AgentLoom (docker compose + Caddy)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/agentloom
+Environment=COMPOSE_PROFILES=keycloak
+ExecStart=/usr/bin/docker compose -f compose.yaml -f deploy/vps/compose.vps.yaml up -d --remove-orphans
+ExecReload=/usr/bin/docker compose -f compose.yaml -f deploy/vps/compose.vps.yaml up -d --build --remove-orphans
+ExecStop=/usr/bin/docker compose -f compose.yaml -f deploy/vps/compose.vps.yaml down
+TimeoutStartSec=900
+TimeoutStopSec=180
+
+[Install]
+WantedBy=multi-user.target

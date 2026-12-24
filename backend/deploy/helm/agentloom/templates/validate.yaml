@@ -1,0 +1,3 @@
+{{- /* Renders nothing; fails the install with a clear message when a required setting is missing,
+      a placeholder domain/secret is used, or two options conflict. See _helpers.tpl agentloom.validate. */}}
+{{- include "agentloom.validate" . -}}

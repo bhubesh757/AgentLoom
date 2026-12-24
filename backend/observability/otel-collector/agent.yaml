@@ -1,0 +1,61 @@
+# k3s: OTel Collector AGENT (DaemonSet, one per node; Service "otel-collector" with internalTrafficPolicy
+# Local). Apps send OTLP here (Python :4318 HTTP, Rust :4317 gRPC). The chart presets add the filelog
+# receiver (container stdout -> Loki) and k8sattributes. Traces are load-balanced by trace id to the
+# gateway, so tail sampling sees whole traces. Synced into deploy/platform/values.yaml (apps.otel-agent).
+receivers:
+  otlp:
+    protocols:
+      grpc: { endpoint: "${env:MY_POD_IP}:4317" }
+      http: { endpoint: "${env:MY_POD_IP}:4318" }
+processors:
+  memory_limiter: { check_interval: 1s, limit_percentage: 80, spike_limit_percentage: 25 }
+  resource:
+    attributes:
+      - { key: deployment.environment, value: "${env:DEPLOY_ENV}", action: upsert }
+  attributes/scrub:
+    actions:
+      - { key: http.request.header.authorization, action: delete }
+      - { key: http.request.header.cookie, action: delete }
+      - { key: llm.prompt, action: delete }
+      - { key: llm.completion, action: delete }
+      - { key: tool.args, action: delete }
+      - { key: db.statement, action: hash }
+      - { key: enduser.id, action: hash }
+      - { key: user.email, action: hash }
+  redaction:
+    allow_all_keys: true
+    blocked_values:
+      - "[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}"   # email
+      - "al_[A-Za-z0-9]{20,}"                               # AgentLoom API keys
+      - "sk-[A-Za-z0-9_-]{20,}"                             # provider keys
+      - "Bearer [A-Za-z0-9._~+/-]+=*"                       # bearer tokens
+  batch: { timeout: 5s, send_batch_size: 1024 }
+exporters:
+  loadbalancing:
+    routing_key: traceID
+    protocol:
+      otlp: { tls: { insecure: true } }
+    resolver:
+      dns: { hostname: otel-gateway.observability.svc.cluster.local, port: "4317" }
+  otlphttp/loki:
+    endpoint: http://loki-gateway.monitoring.svc/otlp
+  prometheusremotewrite:
+    endpoint: http://kube-prometheus-stack-prometheus.monitoring.svc:9090/api/v1/write
+    resource_to_telemetry_conversion: { enabled: true }
+extensions:
+  health_check: { endpoint: "${env:MY_POD_IP}:13133" }
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, attributes/scrub, redaction, batch]
+      exporters: [loadbalancing]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [prometheusremotewrite]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, attributes/scrub, redaction, batch]
+      exporters: [otlphttp/loki]

@@ -1,0 +1,79 @@
+{{- if .Values.ingress.enabled }}
+{{- /* Classic Ingress: ingress-nginx (EKS/GKE/AKS/any), AKS app routing (nginx), Traefik on k3s.
+      Envoy Gateway users set gateway.enabled instead (httproute.yaml). */}}
+{{- $fn := include "agentloom.fullname" . }}
+{{- $c := .Values.components }}
+{{- $i := .Values.ingress }}
+{{- $appHost := include "agentloom.host" (dict "root" . "name" "app") }}
+{{- $apiHost := include "agentloom.host" (dict "root" . "name" "api") }}
+{{- $mcpHost := include "agentloom.host" (dict "root" . "name" "mcp") }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fn }}
+  labels:
+    {{- include "agentloom.labels" . | nindent 4 }}
+  {{- if or $i.clusterIssuer $i.annotations }}
+  annotations:
+    {{- with $i.clusterIssuer }}
+    cert-manager.io/cluster-issuer: {{ . | quote }}
+    {{- end }}
+    {{- range $k, $v := $i.annotations }}
+    {{- if $v }}
+    {{ $k }}: {{ $v | quote }}
+    {{- end }}
+    {{- end }}
+  {{- end }}
+spec:
+  {{- with $i.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if $i.tls }}
+  tls:
+    - secretName: {{ $i.tlsSecretName }}
+      hosts:
+        - {{ $apiHost | quote }}
+        {{- if $c.web.enabled }}
+        - {{ $appHost | quote }}
+        {{- end }}
+        {{- if $c.mcp.enabled }}
+        - {{ $mcpHost | quote }}
+        {{- end }}
+  {{- end }}
+  rules:
+    - host: {{ $apiHost | quote }}
+      http:
+        paths:
+          {{- if $c.ingress.enabled }}
+          {{- if $i.sseRegex }}
+          - path: {{ $i.ssePath }}
+            pathType: ImplementationSpecific
+            backend: { service: { name: {{ $fn }}-ingress, port: { name: http } } }
+          {{- end }}
+          - path: /hooks
+            pathType: Prefix
+            backend: { service: { name: {{ $fn }}-ingress, port: { name: http } } }
+          {{- end }}
+          - path: /v1
+            pathType: Prefix
+            backend: { service: { name: {{ $fn }}-api, port: { name: http } } }
+          - path: /healthz
+            pathType: Exact
+            backend: { service: { name: {{ $fn }}-api, port: { name: http } } }
+    {{- if $c.web.enabled }}
+    - host: {{ $appHost | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: {{ $fn }}-web, port: { name: http } } }
+    {{- end }}
+    {{- if $c.mcp.enabled }}
+    - host: {{ $mcpHost | quote }}
+      http:
+        paths:
+          - path: /mcp
+            pathType: Prefix
+            backend: { service: { name: {{ $fn }}-mcp, port: { name: http } } }
+    {{- end }}
+{{- end }}

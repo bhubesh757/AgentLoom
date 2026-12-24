@@ -1,0 +1,23 @@
+# Local compose Prometheus. In Kubernetes, ServiceMonitors (Helm chart) replace these static targets.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels: { env: local }
+rule_files:
+  - /etc/prometheus/rules/*.yaml
+scrape_configs:
+  - job_name: api
+    static_configs: [{ targets: ["api:8080"], labels: { service: api } }]
+  - job_name: worker
+    static_configs: [{ targets: ["worker:9100"], labels: { service: worker, lane: flow } }]
+  - job_name: ingress
+    static_configs: [{ targets: ["ingress:8070"], labels: { service: ingress } }]
+  - job_name: keycloak
+    metrics_path: /metrics
+    static_configs: [{ targets: ["keycloak:9000"], labels: { service: keycloak } }]
+  - job_name: mcp
+    static_configs: [{ targets: ["mcp:8081"], labels: { service: mcp } }]
+  - job_name: toolgate
+    static_configs: [{ targets: ["toolgate:8090"], labels: { service: toolgate } }]
+  - job_name: prometheus
+    static_configs: [{ targets: ["localhost:9090"] }]

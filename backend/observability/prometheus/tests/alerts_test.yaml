@@ -1,0 +1,42 @@
+# promtool test rules observability/prometheus/tests/alerts_test.yaml
+rule_files:
+  - ../rules/agentloom-alerts.yaml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      # 10 req/s total, 1 req/s 5xx -> 10 % error ratio
+      - series: 'al_http_requests_total{service="api",route="/v1/runs",method="GET",status="200"}'
+        values: '0+540x20'
+      - series: 'al_http_requests_total{service="api",route="/v1/runs",method="GET",status="500"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AgentLoomApiHigh5xxRate
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: AgentLoomApiHigh5xxRate
+        exp_alerts:
+          - exp_labels: { severity: critical, team: agentloom }
+            exp_annotations:
+              summary: "API 5xx rate is 10% (> 5 %)"
+              description: "More than 5 % of API responses are 5xx for 5 minutes."
+              runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/api-high-5xx.md"
+  - interval: 1m
+    input_series:
+      - series: 'al_outbox_lag_seconds{service="worker",pod="w1"}'
+        values: '1 1 1 30 30 30 30 30 30 30 30 30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AgentLoomOutboxLagHigh
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: AgentLoomOutboxLagHigh
+        exp_alerts:
+          - exp_labels: { severity: warning, team: agentloom }
+            exp_annotations:
+              summary: "Outbox lag 30s (> 10 s)"
+              runbook_url: "https://github.com/bhubesh757/AgentLoom/blob/main/backend/docs/runbooks/outbox-lag.md"
+      - eval_time: 10m
+        alertname: AgentLoomOutboxLagCritical
+        exp_alerts: []

@@ -1,0 +1,14 @@
+# State lives in a MinIO bucket (S3 API) that is NOT on the cluster it describes
+# (e.g. the off-site backup MinIO). Credentials: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY env vars
+# holding a MinIO service account (the S3 backend reads these names; no AWS account is involved).
+bucket                      = "agentloom-tofu-state"
+key                         = "objectstore/<env>/terraform.tfstate"
+region                      = "us-east-1" # ignored by MinIO, required by the backend
+endpoints                   = { s3 = "https://minio-offsite.example.internal" }
+use_path_style              = true
+skip_credentials_validation = true
+skip_region_validation      = true
+skip_requesting_account_id  = true
+skip_metadata_api_check     = true
+skip_s3_checksum            = true
+use_lockfile                = true

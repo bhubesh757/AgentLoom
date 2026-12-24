@@ -1,0 +1,117 @@
+# Public edge: one Envoy Gateway "public" with HTTP (ACME + redirect) and HTTPS listeners.
+# TLS certs per host are issued by cert-manager (gateway-shim reads the annotation).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: public
+  namespace: envoy-gateway-system
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        replicas: {{ .Values.envoyReplicas }}
+        pod:
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: kubernetes.io/hostname
+              whenUnsatisfiable: DoNotSchedule
+              labelSelector: { matchLabels: { app.kubernetes.io/component: proxy } }
+        container:
+          resources: { requests: { cpu: 250m, memory: 256Mi }, limits: { memory: 1Gi } }
+      envoyService:
+        type: LoadBalancer
+        externalTrafficPolicy: Local          # keep client IPs for rate limits and WAF logs
+      envoyPDB:
+        minAvailable: 2
+  telemetry:
+    accessLog:
+      settings:
+        - format:
+            type: JSON
+            json:
+              time: "%START_TIME%"
+              method: "%REQ(:METHOD)%"
+              path: "%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)%"
+              status: "%RESPONSE_CODE%"
+              duration_ms: "%DURATION%"
+              request_id: "%REQ(X-REQUEST-ID)%"
+              traceparent: "%REQ(TRACEPARENT)%"
+              upstream: "%UPSTREAM_HOST%"
+          sinks: [{ type: File, file: { path: /dev/stdout } }]
+    tracing:
+      samplingRate: 10
+      provider:
+        type: OpenTelemetry
+        backendRefs: [{ name: otel-collector, namespace: observability, port: 4317 }]
+    metrics:
+      prometheus: {}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: envoy
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+  parametersRef:
+    group: gateway.envoyproxy.io
+    kind: EnvoyProxy
+    name: public
+    namespace: envoy-gateway-system
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: public
+  namespace: envoy-gateway-system
+  annotations:
+    cert-manager.io/cluster-issuer: {{ .Values.clusterIssuer }}
+spec:
+  gatewayClassName: envoy
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes: { namespaces: { from: Same } }
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: {{ printf "*.%s" .Values.domain | quote }}
+      tls:
+        mode: Terminate
+        certificateRefs: [{ name: public-wildcard-tls }]
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector: { matchLabels: { agentloom.io/gateway-access: "true" } }
+---
+# Everything on :80 except ACME challenges goes to HTTPS.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: https-redirect
+  namespace: envoy-gateway-system
+spec:
+  parentRefs: [{ name: public, sectionName: http }]
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect: { scheme: https, statusCode: 301 }
+---
+# Client side: real client IP, HTTP/2, header limits, TLS 1.2+.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: public
+  namespace: envoy-gateway-system
+spec:
+  targetRefs: [{ group: gateway.networking.k8s.io, kind: Gateway, name: public }]
+  tls: { minVersion: "1.2" }
+  headers:
+    withUnderscoresAction: RejectRequest
+    requestID: Generate
+  connection:
+    bufferLimit: 1Mi
+  timeout:
+    http: { requestReceivedTimeout: 30s }
+# Security headers (HSTS, nosniff, referrer) are added per HTTPRoute (ResponseHeaderModifier) in the app chart.

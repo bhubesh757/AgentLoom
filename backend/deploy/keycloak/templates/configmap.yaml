@@ -1,0 +1,15 @@
+{{- $realm := .Files.Get "realm-agentloom.json" | fromJson }}
+{{- if not .Values.demoUsers }}{{ $_ := unset $realm "users" }}{{ end }}
+{{- range $realm.clients }}
+{{- if and (eq .clientId "agentloom-web") $.Values.webRedirectUris }}{{ $_ := set . "redirectUris" $.Values.webRedirectUris }}{{ end }}
+{{- if and (eq .clientId "grafana") $.Values.grafanaRedirectUris }}{{ $_ := set . "redirectUris" $.Values.grafanaRedirectUris }}{{ end }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keycloak-realm-agentloom
+  labels: { app.kubernetes.io/part-of: agentloom-platform }
+data:
+  # Keycloak imports it on start only if the realm does not exist yet (later changes: admin console / kcadm).
+  agentloom-realm.json: |-
+    {{- toPrettyJson $realm | nindent 4 }}

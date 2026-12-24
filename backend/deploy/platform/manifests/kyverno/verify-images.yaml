@@ -1,0 +1,64 @@
+# Only images built by our CI and signed with cosign may run in AgentLoom namespaces.
+# Rule ghcr-keyless: default registry (GHCR); release.yml signs keyless with GitHub OIDC.
+# Rule harbor-cosign: self-hosted Harbor, key-based signature (public key below).
+# Key-based signing keeps the trust root self-hosted (private key in OpenBao, used by CI). If you sign
+# keyless (GitHub OIDC -> public Sigstore Fulcio/Rekor), swap the attestor for the commented "keyless"
+# block; that path depends on the public Sigstore service, which is not self-hosted.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: agentloom-verify-images
+  annotations:
+    policies.kyverno.io/title: Verify cosign signatures on AgentLoom images
+    policies.kyverno.io/severity: high
+spec:
+  webhookTimeoutSeconds: 15
+  background: false
+  rules:
+    - name: ghcr-keyless
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaceSelector:
+                matchExpressions:
+                  - { key: kubernetes.io/metadata.name, operator: In, values: [agentloom-staging, agentloom-prod] }
+      verifyImages:
+        - imageReferences: ["ghcr.io/bhubesh757/agentloom/*"]
+          failureAction: Enforce
+          mutateDigest: true
+          verifyDigest: true
+          required: true
+          attestors:
+            - entries:
+                - keyless:
+                    subjectRegExp: "^https://github.com/bhubesh757/AgentLoom/.github/workflows/release.yml@refs/(heads/main|tags/v.*)$"
+                    issuer: "https://token.actions.githubusercontent.com"
+                    rekor: { url: https://rekor.sigstore.dev }
+    - name: harbor-cosign
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaceSelector:
+                matchExpressions:
+                  - { key: kubernetes.io/metadata.name, operator: In, values: [agentloom-staging, agentloom-prod] }
+      verifyImages:
+        - imageReferences: ["harbor.example.internal/agentloom/*"]
+          failureAction: Enforce
+          mutateDigest: true          # pin the verified digest into the Pod
+          verifyDigest: true
+          required: true
+          attestors:
+            - entries:
+                - keys:
+                    publicKeys: |-
+                      -----BEGIN PUBLIC KEY-----
+                      change-me-cosign-public-key-from-openbao-kv-ci-cosign
+                      -----END PUBLIC KEY-----
+                    rekor: { ignoreTlog: true }   # self-hosted: no public transparency log
+                    ctlog: { ignoreSCT: true }
+                # keyless:
+                #   subject: "https://github.com/bhubesh757/AgentLoom/.github/workflows/release.yml@refs/heads/main"
+                #   issuer: "https://token.actions.githubusercontent.com"
+                #   rekor: { url: https://rekor.sigstore.dev }

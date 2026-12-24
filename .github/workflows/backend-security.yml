@@ -1,0 +1,188 @@
+# Security scanning: secrets, dependencies, code, IaC, images, SBOM.
+# Findings go to GitHub code scanning (SARIF). High/critical fixable issues fail the job.
+name: backend-security
+
+on:
+  pull_request:
+    paths: ["backend/**", ".github/workflows/**"]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "30 0 * * 1"   # Mondays 06:00 IST: catch new CVEs in unchanged code
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: backend
+    shell: bash
+
+jobs:
+  gitleaks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+
+  python-deps:
+    name: pip-audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: astral-sh/setup-uv@v5
+      - name: pip-audit on the locked runtime deps
+        run: |
+          uv export --frozen --no-dev --no-hashes --no-emit-project -o "$RUNNER_TEMP/requirements.txt"
+          uvx pip-audit --strict --desc -r "$RUNNER_TEMP/requirements.txt"
+
+  rust-deps:
+    name: cargo-audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend/services
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-audit }
+      # Ignored: "unmaintained" notices for chrono / chrono-tz (pulled in by tracing + cron parsing),
+      # no known vulnerability. Revisit when a maintained replacement lands upstream.
+      - run: |
+          for c in toolgate ingress; do
+            (cd "$c" && cargo audit --deny warnings --ignore RUSTSEC-2026-0543 --ignore RUSTSEC-2026-0555)
+          done
+
+  codeql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: python
+          queries: security-and-quality
+          config: |
+            paths: [backend/src]
+      - uses: github/codeql-action/analyze@v3
+        with: { category: "/language:python" }
+
+  trivy-fs:
+    name: trivy (filesystem + IaC misconfig)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: backend
+          scanners: vuln,secret,misconfig
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          format: sarif
+          output: trivy-fs.sarif
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with: { sarif_file: trivy-fs.sarif, category: trivy-fs }
+
+  iac:
+    name: checkov + tfsec
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: checkov (terraform, helm, k8s, dockerfile, actions)
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: backend/deploy
+          framework: terraform,helm,kubernetes,dockerfile,github_actions
+          config_file: backend/.checkov.yaml
+          skip_path: platform/manifests/kyverno/tests
+          output_format: cli,sarif
+          output_file_path: console,checkov.sarif
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with: { sarif_file: checkov.sarif, category: checkov }
+      - name: tfsec
+        uses: aquasecurity/tfsec-action@v1.0.3
+        with:
+          working_directory: backend/deploy/opentofu
+          soft_fail: false
+
+  image:
+    name: trivy image + SBOM (syft)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: python
+            context: backend
+            dockerfile: backend/deploy/docker/Dockerfile.python
+          - name: toolgate
+            context: backend/services/toolgate
+            dockerfile: backend/services/toolgate/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: docker/setup-buildx-action@v3
+      - name: Build (local only, not pushed)
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          load: true
+          push: false
+          tags: agentloom-${{ matrix.name }}:scan
+          cache-from: type=gha,scope=${{ matrix.name }}
+      - uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: agentloom-${{ matrix.name }}:scan
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: sarif
+          output: trivy-${{ matrix.name }}.sarif
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with: { sarif_file: "trivy-${{ matrix.name }}.sarif", category: "trivy-image-${{ matrix.name }}" }
+      - uses: anchore/sbom-action@v0
+        with:
+          image: agentloom-${{ matrix.name }}:scan
+          format: spdx-json
+          artifact-name: sbom-${{ matrix.name }}.spdx.json

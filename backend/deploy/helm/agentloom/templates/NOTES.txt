@@ -1,0 +1,27 @@
+AgentLoom {{ .Chart.AppVersion }} deployed to {{ .Release.Namespace }} (env={{ .Values.global.env }}).
+
+Web:  {{ include "agentloom.appUrl" . }}/
+API:  {{ include "agentloom.webApiUrl" . }}/v1   (health: /healthz; SSE + /hooks served by the Rust ingress)
+MCP:  {{ include "agentloom.webMcpUrl" . }}
+Data: postgres={{ .Values.postgres.mode }}  valkey={{ .Values.valkey.mode }}  secrets={{ if .Values.externalSecrets.enabled }}external-secrets{{ else if .Values.secrets.create }}chart{{ else }}existing Secret {{ include "agentloom.envSecretName" . }}{{ end }}
+Images:
+{{- range $k := list "python" "toolgate" "ingress" "web" }}
+  {{ $k }}: {{ include "agentloom.image" (dict "root" $ "kind" $k) }}
+{{- end }}
+{{- $skipped := list }}
+{{- if and .Values.externalSecrets.enabled (not (include "agentloom.esoOn" .)) }}{{ $skipped = append $skipped "ExternalSecret (External Secrets Operator not installed: create Secret <release>-env yourself or set secrets.create=true)" }}{{ end }}
+{{- if and .Values.keda.enabled (not (include "agentloom.kedaOn" .)) }}{{ $skipped = append $skipped "KEDA ScaledObjects (KEDA not installed: CPU HPAs used instead)" }}{{ end }}
+{{- if and .Values.rollouts.enabled (not (include "agentloom.rolloutsOn" .)) }}{{ $skipped = append $skipped "Argo Rollouts canary (CRD not installed: api is a plain Deployment)" }}{{ end }}
+{{- if and .Values.gateway.enabled (not (include "agentloom.gatewayOn" .)) }}{{ $skipped = append $skipped "HTTPRoutes (Gateway API CRDs not installed: nothing exposes the app; use ingress.enabled=true or install Gateway API)" }}{{ end }}
+{{- if and (or .Values.monitoring.serviceMonitor.enabled .Values.monitoring.prometheusRule.enabled) (not (include "agentloom.promOperatorOn" .)) }}{{ $skipped = append $skipped "ServiceMonitors + PrometheusRules (Prometheus Operator not installed)" }}{{ end }}
+{{- if $skipped }}
+
+Skipped because the cluster lacks the API:
+{{- range $skipped }}
+  - {{ . }}
+{{- end }}
+{{- end }}
+
+Check rollout:  kubectl -n {{ .Release.Namespace }} get deploy,statefulset,pods,jobs -l app.kubernetes.io/instance={{ .Release.Name }}
+Migration logs: kubectl -n {{ .Release.Namespace }} logs job/{{ include "agentloom.fullname" . }}-migrate-{{ .Release.Revision }}
+Smoke test:     kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "agentloom.fullname" . }}-api 8080:8080  then  curl -s localhost:8080/healthz

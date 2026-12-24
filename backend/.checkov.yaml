@@ -1,0 +1,21 @@
+# Checkov settings. Every skip has a reason.
+quiet: true
+compact: true
+skip-check:
+  - CKV_AWS_144   # S3 cross-region replication: state bucket is created outside these modules
+  - CKV2_AWS_5    # SG attached: attached via module outputs, checkov cannot follow
+  - CKV_K8S_43    # image digest: CI pins digests in values at deploy time (image.*.digest)
+  - CKV_K8S_21    # default namespace: namespace comes from Argo CD destination
+  - CKV_AWS_338   # 1-year log retention: 30-90 days by choice, logs also shipped to Loki
+  - CKV_AWS_158   # CW log groups use AWS-owned encryption; CMK + key policy for logs is a tracked follow-up
+  - CKV_AWS_293   # RDS deletion protection: variable, true in envs/prod (module default true; staging false)
+  - CKV_AWS_157   # RDS Multi-AZ: variable, true in envs/prod, false in staging (cost)
+  - CKV2_AWS_50   # Redis failover: on whenever replicas > 0 (both envs use 1); checkov cannot evaluate it
+  - CKV2_AWS_57   # Secrets rotation: secret holds placeholders until real values exist; rotation Lambda is a follow-up
+  - CKV2_AWS_64   # KMS key policy: default key policy (account root + IAM) is used deliberately
+  - CKV_K8S_11    # CPU limits: deliberately unset (requests only) to avoid CFS throttling on latency paths; memory limits are set
+  - CKV_K8S_35    # secrets as env: services read config via pydantic-settings / env (12-factor); Secret is ESO-managed
+  - CKV_K8S_15    # pullPolicy Always: tags are immutable (sha-*/semver) and digests are pinned on deploy
+  - CKV_K8S_9     # readiness on worker: worker takes no traffic (Redis consumer); liveness + startup are set
+  - CKV_GHA_7     # workflow_dispatch input in deploy.yml: rollback sha for a deploy job, not a build input
+  - CKV_K8S_40    # high UID: web (nginx-unprivileged 101) and the bundled Postgres/Valkey (999) keep their images' own non-root users; never root, all other pods use 10001/65532

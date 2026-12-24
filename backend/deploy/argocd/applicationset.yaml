@@ -1,0 +1,64 @@
+# One ApplicationSet -> two Applications. Staging auto-syncs (self-heal, prune);
+# prod is manual sync, triggered after the GitHub `production` environment approval.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: agentloom
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - list:
+        elements:
+          - env: staging
+            namespace: agentloom-staging
+            autoSync: true
+          - env: prod
+            namespace: agentloom-prod
+            autoSync: false
+  template:
+    metadata:
+      name: "agentloom-{{ .env }}"
+      labels: { app.kubernetes.io/part-of: agentloom, env: "{{ .env }}" }
+      annotations:
+        # Self-hosted notification target (ntfy or a Matrix bridge) configured in argocd-notifications-cm
+        notifications.argoproj.io/subscribe.on-sync-failed.webhook-ntfy: ""
+        notifications.argoproj.io/subscribe.on-health-degraded.webhook-ntfy: ""
+        notifications.argoproj.io/subscribe.on-deployed.webhook-ntfy: ""
+    spec:
+      project: agentloom
+      source:
+        repoURL: https://github.com/bhubesh757/AgentLoom.git
+        targetRevision: main
+        path: backend/deploy/helm/agentloom
+        helm:
+          releaseName: agentloom
+          valueFiles: ["values.yaml", "values-{{ .env }}.yaml"]
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "{{ .namespace }}"
+      revisionHistoryLimit: 10
+      ignoreDifferences:
+        # HPA/KEDA own replica counts
+        - group: apps
+          kind: Deployment
+          jsonPointers: [/spec/replicas]
+        - group: argoproj.io
+          kind: Rollout
+          jsonPointers: [/spec/replicas]
+  templatePatch: |
+    spec:
+      syncPolicy:
+        {{- if .autoSync }}
+        automated:
+          prune: true
+          selfHeal: true
+        {{- end }}
+        syncOptions:
+          - ServerSideApply=true
+          - PruneLast=true
+          - RespectIgnoreDifferences=true
+        retry:
+          limit: 3
+          backoff: { duration: 30s, factor: 2, maxDuration: 5m }

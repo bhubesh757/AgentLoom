@@ -1,0 +1,71 @@
+# Caddy: automatic HTTPS (Let's Encrypt) for every host below. {$VAR} comes from the container env.
+{
+	email {$ACME_EMAIL}
+	servers {
+		protocols h1 h2 h3
+	}
+}
+
+(security_headers) {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+}
+
+app.{$AL_DOMAIN} {
+	import security_headers
+	encode zstd gzip
+	reverse_proxy web:8088
+}
+
+api.{$AL_DOMAIN} {
+	import security_headers
+	# Never public: service-to-service routes and metrics.
+	@private path /internal/* /metrics
+	handle @private {
+		respond 404
+	}
+	# Live run updates (SSE) -> Rust ingress. flush_interval -1 = stream without buffering.
+	@sse {
+		method GET
+		path_regexp ^/v1/runs/[0-9a-fA-F-]{36}/events$
+	}
+	handle @sse {
+		reverse_proxy ingress:8070 {
+			flush_interval -1
+		}
+	}
+	# Signed webhooks -> Rust ingress.
+	@hooks {
+		method POST
+		path /hooks/*
+	}
+	handle @hooks {
+		reverse_proxy ingress:8070
+	}
+	handle {
+		reverse_proxy api:8080
+	}
+}
+
+mcp.{$AL_DOMAIN} {
+	import security_headers
+	handle /mcp* {
+		reverse_proxy mcp:8081 {
+			flush_interval -1
+		}
+	}
+	handle {
+		respond 404
+	}
+}
+
+auth.{$AL_DOMAIN} {
+	import security_headers
+	# Keycloak. The admin console is reachable here too: protect the admin account with a strong
+	# password + OTP, or restrict /admin to your IP with a `remote_ip` matcher.
+	reverse_proxy keycloak:8080
+}

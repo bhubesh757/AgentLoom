@@ -1,0 +1,13 @@
+apiVersion: v2
+name: agentloom
+description: AgentLoom - web, api, Rust ingress, engine workers (fast/flow/batch lanes), mcp server and Rust toolgate on self-hosted k3s
+type: application
+version: 0.2.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.30.0-0"   # preStop sleep action
+keywords: [agents, orchestration, langgraph, mcp, k3s, gateway-api]
+home: https://github.com/bhubesh757/AgentLoom
+maintainers:
+  - name: AgentLoom platform team
+annotations:
+  artifacthub.io/license: Proprietary

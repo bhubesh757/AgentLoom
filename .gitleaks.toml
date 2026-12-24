@@ -1,0 +1,12 @@
+# Extends the default rules. Allowlisted paths hold fake credentials used as detector test fixtures
+# (toolgate's secret/PII guard) and placeholder curl examples in docs.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "test fixtures and doc placeholders"
+paths = [
+  '''backend/services/toolgate/src/guardrails\.rs''',
+  '''backend/services/toolgate/src/tools/security\.rs''',
+  '''backend/services/toolgate/README\.md''',
+]

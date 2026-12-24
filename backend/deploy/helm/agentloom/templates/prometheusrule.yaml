@@ -1,0 +1,18 @@
+{{- if and .Values.monitoring.prometheusRule.enabled (include "agentloom.promOperatorOn" .) }}
+# Source of truth: observability/prometheus/rules/*.yaml (synced into files/ by deploy/scripts/sync-observability.sh;
+# CI fails if they drift).
+{{- range $file := list "agentloom-alerts.yaml" "slo-generated.yaml" }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "agentloom.fullname" $ }}-{{ trimSuffix ".yaml" $file }}
+  labels:
+    {{- include "agentloom.labels" $ | nindent 4 }}
+    {{- with $.Values.monitoring.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- $.Files.Get (printf "files/rules/%s" $file) | nindent 2 }}
+{{- end }}
+{{- end }}

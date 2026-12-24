@@ -1,0 +1,64 @@
+[package]
+name = "toolgate"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "AgentLoom toolgate: hot-path tool execution and guardrail gateway"
+license = "UNLICENSED"
+publish = false
+
+[[bin]]
+name = "toolgate"
+path = "src/main.rs"
+
+[lib]
+name = "toolgate"
+path = "src/lib.rs"
+
+[features]
+default = []
+# OTLP trace export via tracing-opentelemetry. Off by default to keep builds fast.
+otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry"]
+
+[dependencies]
+axum = { version = "0.8", features = ["macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync"] }
+tower = { version = "0.5", features = ["util", "limit", "timeout"] }
+tower-http = { version = "0.6", features = ["trace", "request-id", "limit", "propagate-header", "catch-panic"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter", "fmt"] }
+prometheus = { version = "0.14", default-features = false }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+jsonschema = { version = "0.30", default-features = false }
+regex = "1"
+dashmap = "6"
+subtle = "2"
+sha1 = "0.10"
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono-tz = "0.10"
+url = "2"
+unicode-normalization = "0.1"
+thiserror = "2"
+http = "1"
+
+opentelemetry = { version = "0.30", optional = true }
+opentelemetry_sdk = { version = "0.30", optional = true, features = ["rt-tokio"] }
+opentelemetry-otlp = { version = "0.30", optional = true, features = ["grpc-tonic"] }
+tracing-opentelemetry = { version = "0.31", optional = true }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tokio = { version = "1", features = ["full", "test-util"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

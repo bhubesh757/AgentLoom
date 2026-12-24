@@ -1,0 +1,30 @@
+global:
+  env: staging
+  domain: staging.agentloom.example.com
+  harbor: harbor.staging.agentloom.example.internal
+
+namespaces:
+  "agentloom-{{ .Values.global.env }}": { agentloom.io/gateway-access: "true", pod-security.kubernetes.io/enforce: restricted, chaos-mesh.org/inject: enabled }
+  chaos-mesh: { pod-security.kubernetes.io/enforce: privileged }
+
+apps:
+  keycloak-config:
+    helmValues: { demoUsers: true }                    # demo user (placeholder password, change at first login)
+  chaos-mesh: { enabled: true }
+  platform-config:
+    helmValues: { waf: { engine: DetectionOnly }, envoyReplicas: 2 }                         # chaos experiments run in staging only
+  kube-prometheus-stack:
+    values:
+      prometheus: { prometheusSpec: { replicas: 1, retention: 7d, retentionSize: 18GB } }
+      alertmanager: { alertmanagerSpec: { replicas: 1 } }
+  ollama:
+    values:
+      ollama: { models: { pull: ["qwen2.5:3b-instruct", "nomic-embed-text"] } }
+      resources: { requests: { cpu: "2", memory: 6Gi }, limits: { memory: 8Gi } }
+  loki:
+    values:
+      backend: { replicas: 1 }
+      read: { replicas: 1 }
+      write: { replicas: 2 }
+  minio:
+    values: { replicas: 4, persistence: { size: 50Gi } }

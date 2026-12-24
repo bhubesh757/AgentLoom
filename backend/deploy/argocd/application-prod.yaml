@@ -1,0 +1,25 @@
+# Plain Application equivalent of the ApplicationSet's prod entry (use one or the other).
+# No `automated` block: a human (or deploy.yml after the `production` approval) runs
+#   argocd app sync agentloom-prod --revision <commit>
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: agentloom-prod
+  namespace: argocd
+  finalizers: [resources-finalizer.argocd.argoproj.io]
+spec:
+  project: agentloom
+  source:
+    repoURL: https://github.com/bhubesh757/AgentLoom.git
+    targetRevision: main
+    path: backend/deploy/helm/agentloom
+    helm:
+      releaseName: agentloom
+      valueFiles: [values.yaml, values-prod.yaml]
+  destination: { server: https://kubernetes.default.svc, namespace: agentloom-prod }
+  ignoreDifferences:
+    - { group: argoproj.io, kind: Rollout, jsonPointers: [/spec/replicas] }
+    - { group: apps, kind: Deployment, jsonPointers: [/spec/replicas] }
+  syncPolicy:
+    syncOptions: [ServerSideApply=true, PruneLast=true, RespectIgnoreDifferences=true]
+    retry: { limit: 2, backoff: { duration: 30s, factor: 2, maxDuration: 5m } }

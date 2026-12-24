@@ -1,0 +1,58 @@
+# Local compose: OTLP in -> Tempo (traces), Loki (logs: OTLP + every container's stdout via filelog).
+# Metrics are scraped by Prometheus from each service's /metrics. Same scrub rules as k3s (agent.yaml).
+receivers:
+  otlp:
+    protocols:
+      grpc: { endpoint: 0.0.0.0:4317 }
+      http: { endpoint: 0.0.0.0:4318 }
+  # Docker json-file logs (Linux hosts; Docker Desktop on macOS does not expose this path).
+  filelog/docker:
+    include: [/var/lib/docker/containers/*/*-json.log]
+    start_at: end
+    include_file_path: true
+    operators:
+      - type: json_parser
+        id: docker
+        timestamp: { parse_from: attributes.time, layout: "%Y-%m-%dT%H:%M:%S.%LZ" }
+      - type: move
+        from: attributes.log
+        to: body
+      - type: regex_parser
+        regex: '/var/lib/docker/containers/(?P<container_id>[a-f0-9]{12})'
+        parse_from: attributes["log.file.path"]
+processors:
+  memory_limiter: { check_interval: 1s, limit_mib: 256, spike_limit_mib: 64 }
+  batch: { timeout: 2s, send_batch_size: 512 }
+  resource:
+    attributes:
+      - { key: deployment.environment, value: local, action: upsert }
+  attributes/scrub:
+    actions:
+      - { key: http.request.header.authorization, action: delete }
+      - { key: llm.prompt, action: delete }
+      - { key: llm.completion, action: delete }
+      - { key: tool.args, action: delete }
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls: { insecure: true }
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
+  debug: { verbosity: basic }
+extensions:
+  health_check: { endpoint: 0.0.0.0:13133 }
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, attributes/scrub, batch]
+      exporters: [otlp/tempo]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [debug]
+    logs:
+      receivers: [otlp, filelog/docker]
+      processors: [memory_limiter, resource, attributes/scrub, batch]
+      exporters: [otlphttp/loki]

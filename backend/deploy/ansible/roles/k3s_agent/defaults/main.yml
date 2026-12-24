@@ -1,0 +1,2 @@
+k3s_arch: amd64
+k3s_release_url: "https://github.com/k3s-io/k3s/releases/download/{{ k3s_version | urlencode }}"

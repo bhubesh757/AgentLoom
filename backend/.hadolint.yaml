@@ -1,0 +1,3 @@
+failure-threshold: warning
+ignored: []
+trustedRegistries: [docker.io, ghcr.io, gcr.io, cgr.dev]

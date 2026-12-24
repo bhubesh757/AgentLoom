@@ -1,0 +1,31 @@
+# Full bring-up: harden every node, form a 3-server HA k3s (embedded etcd), join agents, bootstrap Argo CD.
+#   ansible-playbook -i inventory/prod/hosts.yml site.yml --ask-vault-pass
+- name: Base and hardening (all nodes)
+  hosts: k3s_servers:k3s_agents
+  roles:
+    - common
+    - harden
+
+- name: First k3s server (cluster-init)
+  hosts: k3s_servers[0]
+  roles:
+    - role: k3s_server
+      vars: { k3s_cluster_init: true }
+
+- name: Other k3s servers (join etcd one at a time)
+  hosts: k3s_servers[1:]
+  serial: 1
+  roles:
+    - role: k3s_server
+      vars: { k3s_cluster_init: false }
+
+- name: Join k3s agents
+  hosts: k3s_agents
+  serial: "50%"
+  roles:
+    - k3s_agent
+
+- name: Argo CD + app-of-apps
+  hosts: k3s_servers[0]
+  roles:
+    - argocd_bootstrap

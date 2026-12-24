@@ -1,0 +1,6 @@
+k3s_cluster_init: false
+k3s_arch: amd64
+k3s_release_url: "https://github.com/k3s-io/k3s/releases/download/{{ k3s_version | urlencode }}"
+k3s_flannel_backend: wireguard-native   # encrypts pod traffic between nodes
+k3s_disable: [traefik, servicelb, local-storage]   # Envoy Gateway, MetalLB, Longhorn replace them
+k3s_node_taint_servers: false   # true = keep workloads off servers (needs >= 2 agents)

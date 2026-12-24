@@ -1,0 +1,14 @@
+# Postgres (CNPG) and Valkey replicate at the application level, so one Longhorn replica on the
+# same node (strict-local) is enough and avoids double write amplification.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: longhorn-db
+provisioner: driver.longhorn.io
+allowVolumeExpansion: true
+reclaimPolicy: Retain
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  numberOfReplicas: "1"
+  dataLocality: strict-local
+  fsType: ext4

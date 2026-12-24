@@ -1,0 +1,18 @@
+ENGINE READY (2026-12-23, integration engineer)
+
+The whole stack runs natively, no Docker: Postgres 16 + redis + toolgate (Rust) + api + worker + ingress (Rust) + mcp + web.
+
+  cd backend
+  bash scripts/dev-stack.sh start     # idempotent; first run builds the Rust services and the web app
+  bash scripts/smoke-stack.sh         # 21 curl checks: approve, reject, SSE via ingress, webhook, MCP
+  bash scripts/dev-stack.sh status
+  bash scripts/dev-stack.sh stop
+
+URLs and DB/redis URLs: /tmp/agentloom-stack/stack.env (source it). Logs: /tmp/agentloom-stack/logs/<service>.log,
+pids: /tmp/agentloom-stack/pids/. Default ports: api 18080, mcp 18081, toolgate 18090, ingress 18070,
+worker metrics 19100, web 14174, postgres 55470, redis 56370. CONTRACT_PORTS=1 uses 8080/8081/8090/8070/9100/8088.
+Dev auth (POST /v1/auth/dev-token) and the mock LLM. Every start of a stopped Postgres gives a fresh database.
+Reuse a venv / cargo target: UV_PROJECT_ENVIRONMENT=/tmp/agentloom/venv CARGO_TARGET_DIR=/tmp/fs/target.
+
+Web e2e against it (from a scratch copy of web/ with node_modules):
+  CHROME_PATH=/tmp/chromium npx playwright test -c playwright.backend.config.ts

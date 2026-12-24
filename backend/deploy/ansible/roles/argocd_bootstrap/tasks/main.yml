@@ -1,0 +1,21 @@
+# Uses the k3s built-in helm-controller: a HelmChart manifest dropped into the server's auto-deploy
+# directory installs Argo CD, then the root Application hands everything else to GitOps.
+- name: Argo CD HelmChart
+  ansible.builtin.template:
+    src: argocd-helmchart.yaml.j2
+    dest: /var/lib/rancher/k3s/server/manifests/agentloom-argocd.yaml
+    mode: "0600"
+
+- name: Wait for the Application CRD
+  ansible.builtin.command: k3s kubectl get crd applications.argoproj.io
+  register: argocd_crd
+  retries: 30
+  delay: 10
+  until: argocd_crd.rc == 0
+  changed_when: false
+
+- name: Root app-of-apps
+  ansible.builtin.template:
+    src: root-app.yaml.j2
+    dest: /var/lib/rancher/k3s/server/manifests/agentloom-root-app.yaml
+    mode: "0600"
