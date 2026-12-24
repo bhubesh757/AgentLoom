@@ -12,6 +12,7 @@ x-llm-env: &llm-env
   AL_LLM_MODEL: ${NOVA_LLM_MODEL:-llama3.2:1b}
   AL_LLM_TIMEOUT_S: "300"              # CPU only: about 6 tokens per second
   AL_MCP_ALLOWLIST: ollama-mcp
+  AL_MCP_INSECURE_HOSTS: ollama-mcp    # plain HTTP is fine here: the traffic never leaves this machine
   AL_MCP_TIMEOUT_S: "300"
   AL_MCP_TOKEN_OLLAMA: ${OLLAMA_MCP_TOKEN:?add OLLAMA_MCP_TOKEN to .env}
   AL_WORKER_CONCURRENCY: "2"

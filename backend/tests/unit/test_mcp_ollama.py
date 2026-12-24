@@ -12,6 +12,7 @@ from asgi_lifespan import LifespanManager
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
+from agentloom.engine.mcp_client import insecure_http_allowed
 from agentloom.mcp_server.ollama import OllamaConfig, create_app
 
 TOKEN = "t" * 32
@@ -80,3 +81,11 @@ async def test_token_is_required() -> None:
         bad = {"Authorization": "Bearer nope"}
         assert (await c.post("/mcp", json={}, headers=bad)).status_code == 401
         assert (await c.get("/healthz")).status_code == 200
+
+
+def test_plain_http_tokens_need_an_explicit_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AL_MCP_INSECURE_HOSTS", raising=False)
+    assert not insecure_http_allowed("http://ollama-mcp:8082/mcp")
+    monkeypatch.setenv("AL_MCP_INSECURE_HOSTS", "ollama-mcp")
+    assert insecure_http_allowed("http://ollama-mcp:8082/mcp")
+    assert not insecure_http_allowed("http://ollama-mcp.example.com/mcp")

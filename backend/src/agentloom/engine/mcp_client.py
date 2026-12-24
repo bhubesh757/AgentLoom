@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import re
 from typing import Any
+from urllib.parse import urlparse
 
 import anyio
 
@@ -31,13 +32,21 @@ def token_from_env(auth_env: str | None) -> str | None:
     return os.environ.get(auth_env) or None
 
 
+def insecure_http_allowed(server_url: str) -> bool:
+    """Whether a token may go to this server over plain ``http://``: only hosts named in
+    ``AL_MCP_INSECURE_HOSTS`` (comma list, default none), meant for a private container network."""
+    allowed = {h.strip().lower() for h in os.environ.get("AL_MCP_INSECURE_HOSTS", "").split(",") if h.strip()}
+    return (urlparse(server_url).hostname or "").lower() in allowed
+
+
 def _client(server_url: str, timeout_s: float, token: str | None) -> Any:
     from mcp import Client
 
     if token:
         from mcp.client.oauth import BearerAuth
 
-        return Client(server_url, read_timeout_seconds=timeout_s, auth=BearerAuth(token))
+        auth = BearerAuth(token, allow_insecure_http=insecure_http_allowed(server_url))
+        return Client(server_url, read_timeout_seconds=timeout_s, auth=auth)
     return Client(server_url, read_timeout_seconds=timeout_s)
 
 

@@ -6,7 +6,6 @@ python3 seed-demo.py --run           # also start it and print each step live, s
 """
 
 import argparse
-import itertools
 import json
 import os
 import sys
@@ -73,7 +72,7 @@ def flow_body(agent_id):
             for n, (i, t, label, data) in enumerate(nodes)
         ],
         "edges": [
-            {"id": f"{a[0]}-{b[0]}", "source": a[0], "target": b[0]} for a, b in itertools.pairwise(nodes)
+            {"id": f"e{n}", "source": nodes[n - 1][0], "target": nodes[n][0]} for n in range(1, len(nodes))
         ],
     }
 
